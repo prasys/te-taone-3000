@@ -21,3 +21,5 @@ Checks: >
   -performance-no-int-to-ptr
 HeaderFilterRegex: '^src/'
 WarningsAsErrors: ''
+CheckOptions:
+  bugprone-signed-bitwise.IgnorePositiveIntegerLiterals: true

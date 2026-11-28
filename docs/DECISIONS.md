@@ -66,3 +66,29 @@ This document records the settled architectural decisions from Phase 0 explorati
 ## ADR-010: Lean C/C++ Engineering (`cpp-lean`), Potato Mode (`potato-mode`) & Agent Routing
 - **Status:** Accepted
 - **Decision:** Enforce [`.agents/skills/cpp-lean/SKILL.md`](../.agents/skills/cpp-lean/SKILL.md) (`-Wall -Wextra -Werror`, why-only comments, automated selftests, `tools/lint_cpp.sh`) and [`.agents/skills/potato-mode/SKILL.md`](../.agents/skills/potato-mode/SKILL.md) (measurement-backed `SC3K_POTATO=1` tuning) across planning, implementation, and review. Route deep RE/EH/Metal/multi-DLL work to Antigravity / Claude, focused subsystem reviews to Codex, and self-contained grunt tasks to `opencode2` (config default `opencode-go/deepseek-v4.1-flash`, omitting `--model` and `--effort`).
+
+---
+
+## Implemented in Phase 1–2
+
+Measured results are in [ANALYSIS.md](ANALYSIS.md).
+
+## ADR-011: Verified 9.7 MB Dense Rebase Layout (`0x00400000–0x00DA7000`)
+- **Status:** Implemented
+- **Decision:** The `31` runtime modules sit at fixed 64 KB-aligned bases from `SC3U.exe` at `0x00400000` to `MaxisAddOn.dll` at `0x00DA0000`, ending at `0x00DA7000` with `0` overlaps (`work/lifted/dense_layout.json`). Lifted DLLs are registered at these bases before the guest heap initialises.
+- **Consequences:** The span stays under `RECOMP_DIRECT_MAX_SPAN` (`32 MB`), so `recomp_lookup` remains an `O(1)` direct-mapped table for every indirect call and vtable dispatch.
+
+## ADR-012: `IDirectSound3DBuffer` / `IDirectSound3DListener` as Real COM Objects
+- **Status:** Implemented
+- **Decision:** `sc3k_audio.c` answers `QueryInterface(IID_IDirectSound3DBuffer)` and `QueryInterface(IID_IDirectSound3DListener)` with real guest COM objects (own vtable, refcount, and a reference on the owning buffer), and answers `IKsPropertySet` with `E_NOINTERFACE`.
+- **Rationale:** `GZSOUNDD.DLL+0x91F5` uses the 3D buffer pointer without checking the `HRESULT`, so a stubbed failure crashes before the Main Menu. `IKsPropertySet` is checked by the game and can safely be refused.
+
+## ADR-013: Synchronous `WM_SIZE` / `WM_MOVE` from `CreateWindowEx`
+- **Status:** Implemented
+- **Decision:** `user32.c` `create_window()` sends `WM_SIZE` and `WM_MOVE` synchronously to the new window's procedure (as Windows does) instead of posting them.
+- **Rationale:** SC3U records its window geometry from these messages during `CreateWindowEx` and relies on it before its first message pump; posted copies arrive too late.
+
+## ADR-014: Machine-Lock-Free Input Queue + `hle_set_pump_hook`
+- **Status:** Implemented
+- **Decision:** `sc3k_input.c` receives SDL3 events on the Cocoa main thread into a bounded `512`-event queue guarded only by its own short mutex, so thread 0 never takes the guest machine lock. The guest thread drains it through `hle_set_pump_hook(flush_guest_input)` when its message queue is empty, and before `GetKeyState`/`GetAsyncKeyState`/`GetCursorPos`, turning events into `USER32` messages and physical key state.
+- **Rationale:** Thread 0 also serves synchronous cursor and window calls from the guest; taking the machine lock there deadlocks. Draining on the guest thread keeps message order and polled key state consistent.

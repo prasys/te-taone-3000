@@ -1,0 +1,60 @@
+#ifndef SC3K_RUNTIME_H
+#define SC3K_RUNTIME_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void sc3k_win32_ext_register(void);
+void sc3k_gzcom_hle_register(void);
+void sc3k_uv_hle_register(void);
+void sc3k_audio_register(void);
+void sc3k_ddraw_bridge_register(void);
+
+/* Multi-module POSIX SEH/C++ EH registration for dense-rebased DLLs */
+void sc3k_eh_init(void);
+void sc3k_eh_register_module(uint32_t base, uint32_t size, const char *name);
+int sc3k_eh_addr_in_code(uint32_t va, uint32_t size);
+void sc3k_eh_raise_exception(uint32_t code, uint32_t flags, uint32_t nargs, uint32_t args_va);
+void sc3k_eh_rtl_unwind(uint32_t target_frame, uint32_t target_ip, uint32_t exc_rec, uint32_t ret_val);
+
+/* macOS SDL3 main-thread host services (implemented in src/host/main_macos.c) */
+void *sc3k_host_sdl_window(uint32_t guest_hwnd);
+uint32_t sc3k_host_guest_hwnd(void *sdl_window);
+void sc3k_host_run_on_main(void (*fn)(void *), void *ud);
+void sc3k_host_pump_events(void);
+int sc3k_host_is_headless(void);
+const char *sc3k_game_dir(void);
+const char *sc3k_user_dir(void);
+
+void sc3k_input_handle_sdl_event(const void *sdl_event);
+void sc3k_host_set_cursor_argb(const uint32_t *argb, int w, int h, int hot_x, int hot_y);
+void sc3k_host_set_default_cursor(void);
+
+/* Audio mixer tick (optional lock-free feeder from guest thread) */
+void sc3k_audio_shutdown(void);
+
+typedef struct {
+    double ema_frame_ms;
+    double ema_upload_ms;
+    double ema_present_ms;
+    double fps;
+    uint64_t frames;
+    uint64_t dirty_frames;
+    uint64_t skipped_frames;
+    int width;
+    int height;
+    int bpp;
+} sc3k_perf_stats_t;
+
+void sc3k_perf_record_frame(double frame_ms, double upload_ms, double present_ms, int w, int h, int bpp, int dirty);
+void sc3k_perf_get_stats(sc3k_perf_stats_t *out);
+void sc3k_perf_format_hud(char *buf, uint32_t cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SC3K_RUNTIME_H */

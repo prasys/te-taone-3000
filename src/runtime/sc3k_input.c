@@ -1,0 +1,380 @@
+/* Queues SDL3 input events on thread 0 and drains them into win32hle on the guest thread, so thread 0
+ * never takes the machine lock (avoids deadlocking against synchronous main-thread cursor/window calls). */
+#include "sc3k_config.h"
+#include "sc3k_runtime.h"
+#include "win32hle.h"
+
+#include <SDL3/SDL.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <string.h>
+
+enum {
+    EV_NONE = 0,
+    EV_KEY,
+    EV_MOUSE,
+    EV_WHEEL,
+    EV_QUIT,
+};
+
+#define EVQ_CAP 512
+
+typedef struct {
+    int kind;
+    int a, b;
+    uint32_t u;
+} sc3k_in_ev_t;
+
+static pthread_mutex_t g_in_mx = PTHREAD_MUTEX_INITIALIZER;
+static sc3k_in_ev_t g_evq[EVQ_CAP];
+static int g_head, g_tail, g_count;
+
+static void q_push_ev(int kind, int a, int b, uint32_t u) {
+    pthread_mutex_lock(&g_in_mx);
+    if (g_count < EVQ_CAP) {
+        g_evq[g_tail] = (sc3k_in_ev_t){kind, a, b, u};
+        g_tail = (g_tail + 1) % EVQ_CAP;
+        g_count++;
+    }
+    pthread_mutex_unlock(&g_in_mx);
+}
+
+static void map_scancode(SDL_Scancode sc, uint32_t *vk, uint32_t *scan) {
+    *vk = 0;
+    *scan = 0;
+    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) {
+        static const uint8_t s[26] = {
+            0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+            0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+        };
+        int idx = (int)(sc - SDL_SCANCODE_A);
+        *vk = (uint32_t)('A' + idx);
+        *scan = s[idx];
+        return;
+    }
+    if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_0) {
+        if (sc == SDL_SCANCODE_0) {
+            *vk = '0';
+            *scan = 0x0B;
+        } else {
+            int n = (int)(sc - SDL_SCANCODE_1);
+            *vk = (uint32_t)('1' + n);
+            *scan = (uint32_t)(0x02 + n);
+        }
+        return;
+    }
+    if (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F10) {
+        int f = (int)(sc - SDL_SCANCODE_F1);
+        *vk = (uint32_t)(0x70 + f);
+        *scan = (uint32_t)(0x3B + f);
+        return;
+    }
+    switch (sc) {
+    case SDL_SCANCODE_F11:
+        *vk = 0x7A;
+        *scan = 0x57;
+        break;
+    case SDL_SCANCODE_F12:
+        *vk = 0x7B;
+        *scan = 0x58;
+        break;
+    case SDL_SCANCODE_RETURN:
+        *vk = 0x0D;
+        *scan = 0x1C;
+        break;
+    case SDL_SCANCODE_ESCAPE:
+        *vk = 0x1B;
+        *scan = 0x01;
+        break;
+    case SDL_SCANCODE_BACKSPACE:
+        *vk = 0x08;
+        *scan = 0x0E;
+        break;
+    case SDL_SCANCODE_TAB:
+        *vk = 0x09;
+        *scan = 0x0F;
+        break;
+    case SDL_SCANCODE_SPACE:
+        *vk = 0x20;
+        *scan = 0x39;
+        break;
+    case SDL_SCANCODE_MINUS:
+        *vk = 0xBD;
+        *scan = 0x0C;
+        break;
+    case SDL_SCANCODE_EQUALS:
+        *vk = 0xBB;
+        *scan = 0x0D;
+        break;
+    case SDL_SCANCODE_LEFTBRACKET:
+        *vk = 0xDB;
+        *scan = 0x1A;
+        break;
+    case SDL_SCANCODE_RIGHTBRACKET:
+        *vk = 0xDD;
+        *scan = 0x1B;
+        break;
+    case SDL_SCANCODE_BACKSLASH:
+        *vk = 0xDC;
+        *scan = 0x2B;
+        break;
+    case SDL_SCANCODE_SEMICOLON:
+        *vk = 0xBA;
+        *scan = 0x27;
+        break;
+    case SDL_SCANCODE_APOSTROPHE:
+        *vk = 0xDE;
+        *scan = 0x28;
+        break;
+    case SDL_SCANCODE_GRAVE:
+        *vk = 0xC0;
+        *scan = 0x29;
+        break;
+    case SDL_SCANCODE_COMMA:
+        *vk = 0xBC;
+        *scan = 0x33;
+        break;
+    case SDL_SCANCODE_PERIOD:
+        *vk = 0xBE;
+        *scan = 0x34;
+        break;
+    case SDL_SCANCODE_SLASH:
+        *vk = 0xBF;
+        *scan = 0x35;
+        break;
+    case SDL_SCANCODE_CAPSLOCK:
+        *vk = 0x14;
+        *scan = 0x3A;
+        break;
+    case SDL_SCANCODE_PAUSE:
+        *vk = 0x13;
+        *scan = 0x45;
+        break;
+    case SDL_SCANCODE_INSERT:
+        *vk = 0x2D;
+        *scan = 0x52;
+        break;
+    case SDL_SCANCODE_HOME:
+        *vk = 0x24;
+        *scan = 0x47;
+        break;
+    case SDL_SCANCODE_PAGEUP:
+        *vk = 0x21;
+        *scan = 0x49;
+        break;
+    case SDL_SCANCODE_DELETE:
+        *vk = 0x2E;
+        *scan = 0x53;
+        break;
+    case SDL_SCANCODE_END:
+        *vk = 0x23;
+        *scan = 0x4F;
+        break;
+    case SDL_SCANCODE_PAGEDOWN:
+        *vk = 0x22;
+        *scan = 0x51;
+        break;
+    case SDL_SCANCODE_RIGHT:
+        *vk = 0x27;
+        *scan = 0x4D;
+        break;
+    case SDL_SCANCODE_LEFT:
+        *vk = 0x25;
+        *scan = 0x4B;
+        break;
+    case SDL_SCANCODE_DOWN:
+        *vk = 0x28;
+        *scan = 0x50;
+        break;
+    case SDL_SCANCODE_UP:
+        *vk = 0x26;
+        *scan = 0x48;
+        break;
+    case SDL_SCANCODE_KP_MINUS:
+        *vk = 0x6D;
+        *scan = 0x4A;
+        break;
+    case SDL_SCANCODE_KP_PLUS:
+        *vk = 0x6B;
+        *scan = 0x4E;
+        break;
+    case SDL_SCANCODE_KP_ENTER:
+        *vk = 0x0D;
+        *scan = 0x1C;
+        break;
+    case SDL_SCANCODE_KP_MULTIPLY:
+        *vk = 0x6A;
+        *scan = 0x37;
+        break;
+    case SDL_SCANCODE_KP_DIVIDE:
+        *vk = 0x6F;
+        *scan = 0x35;
+        break;
+    case SDL_SCANCODE_LCTRL:
+        *vk = 0xA2;
+        *scan = 0x1D;
+        break;
+    case SDL_SCANCODE_LSHIFT:
+        *vk = 0xA0;
+        *scan = 0x2A;
+        break;
+    case SDL_SCANCODE_LALT:
+        *vk = 0xA4;
+        *scan = 0x38;
+        break;
+    case SDL_SCANCODE_RCTRL:
+        *vk = 0xA3;
+        *scan = 0x1D;
+        break;
+    case SDL_SCANCODE_RSHIFT:
+        *vk = 0xA1;
+        *scan = 0x36;
+        break;
+    case SDL_SCANCODE_RALT:
+        *vk = 0xA5;
+        *scan = 0x38;
+        break;
+    default:
+        break;
+    }
+}
+
+static void map_mouse_xy(SDL_WindowID wid, float wx, float wy, int *gx, int *gy) {
+    int gw = 0, gh = 0, bpp = 0;
+    hle_dd_mode(&gw, &gh, &bpp);
+    if (gw <= 0 || gh <= 0) {
+        const sc3k_config_t *cfg = sc3k_config_global();
+        gw = cfg && cfg->start_w > 0 ? cfg->start_w : 1024;
+        gh = cfg && cfg->start_h > 0 ? cfg->start_h : 768;
+    }
+    SDL_Window *win = wid ? SDL_GetWindowFromID(wid) : NULL;
+    int ww = 0, wh = 0;
+    if (!win || !SDL_GetWindowSize(win, &ww, &wh) || ww <= 0 || wh <= 0) {
+        *gx = (int)wx;
+        *gy = (int)wy;
+    } else {
+        float sx = (float)ww / (float)gw;
+        float sy = (float)wh / (float)gh;
+        float sc = sx < sy ? sx : sy;
+        if (sc <= 0.0f) sc = 1.0f;
+        float ox = ((float)ww - (float)gw * sc) * 0.5f;
+        float oy = ((float)wh - (float)gh * sc) * 0.5f;
+        *gx = (int)((wx - ox) / sc);
+        *gy = (int)((wy - oy) / sc);
+    }
+    if (*gx < 0) *gx = 0;
+    if (*gy < 0) *gy = 0;
+    if (*gx >= gw) *gx = gw - 1;
+    if (*gy >= gh) *gy = gh - 1;
+}
+
+void sc3k_input_handle_sdl_event(const void *sdl_event) {
+    const SDL_Event *ev = (const SDL_Event *)sdl_event;
+    if (!ev) return;
+    switch (ev->type) {
+    case SDL_EVENT_QUIT:
+        q_push_ev(EV_QUIT, 0, 0, 0);
+        break;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
+        if (ev->type == SDL_EVENT_KEY_DOWN && ev->key.repeat) break;
+        uint32_t vk = 0, scan = 0;
+        map_scancode(ev->key.scancode, &vk, &scan);
+        if (vk) q_push_ev(EV_KEY, ev->type == SDL_EVENT_KEY_DOWN ? 1 : 0, (int)scan, vk);
+        break;
+    }
+    case SDL_EVENT_MOUSE_MOTION: {
+        int gx = 0, gy = 0;
+        map_mouse_xy(ev->motion.windowID, ev->motion.x, ev->motion.y, &gx, &gy);
+        q_push_ev(EV_MOUSE, gx, gy, 0x0200u);
+        break;
+    }
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP: {
+        int down = ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+        uint32_t msg = 0;
+        if (ev->button.button == SDL_BUTTON_LEFT)
+            msg = down ? 0x0201u : 0x0202u;
+        else if (ev->button.button == SDL_BUTTON_RIGHT)
+            msg = down ? 0x0204u : 0x0205u;
+        else if (ev->button.button == SDL_BUTTON_MIDDLE)
+            msg = down ? 0x0207u : 0x0208u;
+        if (!msg) break;
+        int gx = 0, gy = 0;
+        map_mouse_xy(ev->button.windowID, ev->button.x, ev->button.y, &gx, &gy);
+        q_push_ev(EV_MOUSE, gx, gy, msg);
+        break;
+    }
+    case SDL_EVENT_MOUSE_WHEEL: {
+        float y = ev->wheel.y;
+        if (ev->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) y = -y;
+        int delta = (int)(y * 120.0f);
+        if (delta) q_push_ev(EV_WHEEL, delta, 0, 0);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void flush_guest_input(void) {
+    sc3k_in_ev_t local[EVQ_CAP];
+    int n = 0;
+    pthread_mutex_lock(&g_in_mx);
+    while (g_count > 0 && n < EVQ_CAP) {
+        local[n++] = g_evq[g_head];
+        g_head = (g_head + 1) % EVQ_CAP;
+        g_count--;
+    }
+    pthread_mutex_unlock(&g_in_mx);
+
+    for (int i = 0; i < n; i++) {
+        switch (local[i].kind) {
+        case EV_KEY:
+            hle_input_key(local[i].a, local[i].u, (uint32_t)local[i].b);
+            break;
+        case EV_MOUSE:
+            hle_input_mouse(local[i].u, local[i].a, local[i].b);
+            break;
+        case EV_WHEEL:
+            hle_input_wheel(local[i].a);
+            break;
+        case EV_QUIT:
+            hle_post_message(0, 0x0012u, 0, 0);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static recomp_func_t orig_GetKeyState, orig_GetAsyncKeyState, orig_GetCursorPos;
+
+static void in_GetKeyState(void) {
+    flush_guest_input();
+    if (orig_GetKeyState) orig_GetKeyState();
+}
+
+static void in_GetAsyncKeyState(void) {
+    flush_guest_input();
+    if (orig_GetAsyncKeyState) orig_GetAsyncKeyState();
+}
+
+static void in_GetCursorPos(void) {
+    flush_guest_input();
+    if (orig_GetCursorPos) orig_GetCursorPos();
+}
+
+void sc3k_input_register(void) {
+    hle_set_pump_hook(flush_guest_input);
+    orig_GetKeyState = hle_shim_fn("GetKeyState");
+    orig_GetAsyncKeyState = hle_shim_fn("GetAsyncKeyState");
+    orig_GetCursorPos = hle_shim_fn("GetCursorPos");
+    static const win32hle_shim ovr[] = {
+        {"GetKeyState", in_GetKeyState},
+        {"GetAsyncKeyState", in_GetAsyncKeyState},
+        {"GetCursorPos", in_GetCursorPos},
+        {NULL, NULL},
+    };
+    win32hle_register_override(ovr);
+}

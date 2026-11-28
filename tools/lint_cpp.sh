@@ -208,30 +208,49 @@ if [[ $RUN_TIDY -eq 1 && ${#FMT_TARGETS[@]} -gt 0 ]]; then
         echo "[lint] clang-tidy not found" >&2
         STATUS=1
     elif [[ ! -f "$BUILD_DIR/compile_commands.json" ]]; then
-        echo "[lint] warning: $BUILD_DIR/compile_commands.json missing; skipping clang-tidy" >&2
+        echo "[lint] clang-tidy: FAILED ($BUILD_DIR/compile_commands.json missing; configure with CMake first)" >&2
+        STATUS=1
     else
         TIDY_FILES=()
-        for f in "${FMT_TARGETS[@]}"; do
-            case "$f" in
-                *.c|*.cc|*.cpp)
-                    if grep -q "\"$(basename "$f")\"" "$BUILD_DIR/compile_commands.json"; then
-                        TIDY_FILES+=("$f")
-                    else
-                        echo "[lint] note: $f not in $BUILD_DIR/compile_commands.json; skipping tidy"
-                    fi
-                    ;;
-                *.m|*.mm)
-                    echo "[lint] note: skipping ObjC/ObjC++ $f in clang-tidy"
+        TIDY_WANTED=0
+        while IFS=$'\t' read -r verdict f; do
+            case "$verdict" in
+                tidy) TIDY_FILES+=("$f"); TIDY_WANTED=$((TIDY_WANTED + 1)) ;;
+                objc) echo "[lint] note: skipping ObjC/ObjC++ $f in clang-tidy" ;;
+                missing)
+                    echo "[lint] note: $f not in $BUILD_DIR/compile_commands.json; skipping tidy"
+                    case "$(basename "$f")" in
+                        selftest_multidll.c|selftest_config.c) ;;
+                        *) TIDY_WANTED=$((TIDY_WANTED + 1)) ;;
+                    esac
                     ;;
             esac
-        done
+        done < <(python3 - "$BUILD_DIR/compile_commands.json" "${FMT_TARGETS[@]}" <<'PY'
+import json, os, sys
+
+db = json.load(open(sys.argv[1]))
+known = set()
+for e in db:
+    f = e["file"]
+    known.add(os.path.realpath(f if os.path.isabs(f) else os.path.join(e.get("directory", ""), f)))
+for f in sys.argv[2:]:
+    ext = os.path.splitext(f)[1]
+    if ext in (".m", ".mm"):
+        print(f"objc\t{f}")
+    elif ext in (".c", ".cc", ".cpp"):
+        print(f"{'tidy' if os.path.realpath(f) in known else 'missing'}\t{f}")
+PY
+        )
         if [[ ${#TIDY_FILES[@]} -gt 0 ]]; then
-            if "$CLANG_TIDY" -p "$BUILD_DIR" "${TIDY_FILES[@]}"; then
+            if "$CLANG_TIDY" -p "$BUILD_DIR" --quiet --warnings-as-errors='*' "${TIDY_FILES[@]}"; then
                 echo "[lint] clang-tidy: OK (${#TIDY_FILES[@]} file(s))"
             else
                 echo "[lint] clang-tidy: FAILED" >&2
                 STATUS=1
             fi
+        elif [[ $TIDY_WANTED -gt 0 ]]; then
+            echo "[lint] clang-tidy: FAILED (no requested C/C++ file is in $BUILD_DIR/compile_commands.json)" >&2
+            STATUS=1
         fi
     fi
 fi

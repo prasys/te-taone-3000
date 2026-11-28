@@ -6,7 +6,7 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
 
 1. **100% Native Metal (`Metal.framework` + `SDL3` + `CAMetalLayer`, optional `MetalFX.framework`):** ZERO Vulkan, ZERO MoltenVK, ZERO DXVK, ZERO Wine, ZERO Rosetta 2, ZERO SDL2 anywhere in code, CMake, or scripts.
 2. **No Copyrighted Game Assets or Lifted Code in Git:** `work/`, `.venv/`, `build/`, `build-*/`, `src/lifted/`, `*.exe`, `*.dll`, `*.dat`, `*.ixf`, `*.xa`, `*.sc3`, `*.tga`, `*.bmp`, `*.wav`, `*.cab`, `*.pak`, `*.bin`, `*.ppm`, `*.gputrace`, `*.metallib`, lifted C shards, catalogs, and caches are gitignored and must NEVER be committed. Always audit before committing:
-   `python3 /Users/pradeesh/orca/workspaces/lego-lotr-recomp/staghorn/third_party/pcrecomp/tools/audit_repo.py .`
+   `python3 third_party/pcrecomp/tools/audit_repo.py .` (in-repo copy of the staghorn tool)
 3. **Clean-Room Boundaries (`dxwrapper` & `sc3kre`):**
    - `/Users/pradeesh/Downloads/` is strictly read-only. All extracted game files live in `work/game/`.
    - `work/refs/sc3kre/` (`nanofives/sc3kre`, MIT) is an analysis/behavior reference only; NEVER vendor third-party LGPL `sc3k-gzcom-dll` headers or copy Windows DLL-injection/patch-cave code. Always translate `sc3kre` `0x1000xxxx` addresses to `module + RVA` + our dense rebase base.
@@ -69,6 +69,18 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
   - **Deterministic `FindFirstFileA`:** Sort directory listings case-insensitively so GZCOM plugin init order is reproducible.
 - **macOS shell timeout:** GNU `timeout` is not installed by default on macOS. Always bound game launch tests with a background PID + `sleep N` + `kill`.
 
+## Bring-Up Pitfalls (Verified Live)
+
+- **Dense layout is `0x00400000–0x00DA7000`:** the 31 lifted modules end at `MaxisAddOn.dll` (`0x00DA0000`); `work/lifted/dense_layout.json` is authoritative over the planned `0x00DB0000` bound.
+- **Unchecked `IDirectSound3DBuffer` QI:** `GZSOUNDD.DLL+0x91F5` uses `QueryInterface(IID_IDirectSound3DBuffer)` without checking the `HRESULT`. `sc3k_audio.c` must return real `IDirectSound3DBuffer` / `IDirectSound3DListener` objects; only `IKsPropertySet` may answer `E_NOINTERFACE`.
+- **`SC3U+0x00407684` is a bare `ret 8`:** an empty stdcall 2-argument stub shared by many vtable slots. Traces landing there are normal; anything standing in for it must purge exactly 8 bytes.
+- **GOG registry + `-r<W>x<H>`:** without the seeded `InstalledPath`/`Language` keys and `-r1024x768` cmdline (`seed_host_env()` in `sc3k_win32_ext.c`), SC3U 2.0.949 calls `SetDisplayMode(0, 0, 16)`.
+- **Synchronous `WM_SIZE`/`WM_MOVE`:** `user32.c` `create_window()` must send them synchronously; SC3U records its window geometry from them during `CreateWindowEx`.
+- **Input via `hle_set_pump_hook`:** `sc3k_input.c` queues SDL3 events on the main thread behind its own short mutex and never takes the guest machine lock; the guest drains them from the pump hook when its message queue is empty.
+- **`ddraw.c` blit & `GetCaps` bounds:** fast 16bpp/8bpp colour-keyed `Blt` paths must start row pointers at the clipped column (`dl + x0`, `sl + x0`), never at a negative `dl`/`sl`. `GetCaps` rejects `dwSize < 4` with `DDERR_INVALIDPARAMS` and writes only fields inside `dwSize`. Both are covered by `selftest_multidll`.
+- **Frame tools:** `tools/inspect_frames.py --fail-blank <dir>` gates captures; `tools/ppm_to_png.py --out <png>` converts one frame and `--grid <png>` builds a contact sheet (`--out` takes exactly one input).
+- **`clang-tidy` gate:** run through `tools/lint_cpp.sh --tidy --build-dir work/build` (matches files against `compile_commands.json` by real path, treats every warning as an error, and fails if no requested C file is in the database). Fix code rather than disabling checks in `.clang-tidy`.
+
 ## Agent & Model Routing Policy
 
 - **Antigravity (`agy`) / Claude (`claude`):** Use for architecture, binary RE, VC6 EH/SEH, multi-DLL `win32hle`, Metal/SDL3 presenter, audio/input bridges, and bring-up debugging.
@@ -85,5 +97,6 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
 - **Lint & hygiene gate for every code/doc change:**
   ```sh
   bash tools/lint_cpp.sh --check --strict-comments <files>
-  python3 /Users/pradeesh/orca/workspaces/lego-lotr-recomp/staghorn/third_party/pcrecomp/tools/audit_repo.py .
+  bash tools/lint_cpp.sh --check --strict-comments --tidy --build-dir work/build --all
+  python3 third_party/pcrecomp/tools/audit_repo.py .
   ```

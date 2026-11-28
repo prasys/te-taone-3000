@@ -1,0 +1,450 @@
+#define _DARWIN_C_SOURCE
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "sc3k_config.h"
+#include "sc3k_metal.h"
+#include "sc3k_runtime.h"
+#include "win32hle.h"
+
+/* Host services under test that sc3k_runtime.h does not declare (guest_eh_posix.c, main_macos.c). */
+int sc3k_eh_probe(uint32_t va, uint32_t size, int write);
+void sc3k_eh_thread_init(void);
+const char *sc3k_eh_module_of(uint32_t va, uint32_t *rva);
+extern void (*sc3k_eh_unhandled_hook)(uint32_t code, uint32_t flags, uint32_t nargs, uint32_t args_va);
+recomp_ehframe_t *recomp_eh_owner(uint32_t esp);
+void sc3k_host_set_dirs(const char *game_dir, const char *user_dir);
+int sc3k_host_find_manifest(const char *cli, char *out, size_t n);
+typedef struct {
+    char name[64];
+    char guest_path[260];
+    char pe_path[1024];
+    uint32_t base, span, entry, rsrc_rva, rsrc_size;
+    int is_main;
+} sc3k_manifest_entry_t;
+int sc3k_host_load_manifest(const char *path, sc3k_manifest_entry_t *out, int max);
+
+static int g_pass, g_fail;
+#define CHECK(cond, ...)                                                                                               \
+    do {                                                                                                               \
+        if (cond) {                                                                                                    \
+            g_pass++;                                                                                                  \
+        } else {                                                                                                       \
+            g_fail++;                                                                                                  \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);                                                       \
+            fprintf(stderr, __VA_ARGS__);                                                                              \
+            fputc('\n', stderr);                                                                                       \
+        }                                                                                                              \
+    } while (0)
+
+/* ---- link stubs: what the full host gets from kernel32_crt.c, Metal, the input module ---- */
+
+volatile int hle_suspend_pending;
+void hle_thread_checkpoint(void) {}
+void sc3k_input_handle_sdl_event(const void *ev) {
+    (void)ev;
+}
+void sc3k_metal_set_drawable_size(sc3k_metal_presenter_t *p, int w, int h) {
+    (void)p, (void)w, (void)h;
+}
+
+/* ---- the guest image: VC6 EH tables in module 0, SEH handlers in module 7 ---- */
+
+#define MOD_STEP 0x30000u
+#define MOD_SIZE 0x20000u
+#define MOD0 0x00400000u
+#define MOD7 (MOD0 + 7u * MOD_STEP)
+#define CXX_STUB (MOD0 + 0x1000u)
+#define FUNCINFO (MOD0 + 0x1100u)
+#define UNWINDMAP (MOD0 + 0x1200u)
+#define TRYMAP (MOD0 + 0x1300u)
+#define HANDLERS (MOD0 + 0x1400u)
+#define TD_INT (MOD0 + 0x1500u)
+#define TD_FOO (MOD0 + 0x1540u)
+#define THROWINFO (MOD0 + 0x1600u)
+#define CTA (MOD0 + 0x1700u)
+#define CT_INT (MOD0 + 0x1800u)
+#define THROWN (MOD0 + 0x1900u)
+#define THROW_ARGS (MOD0 + 0x1A00u)
+#define DTOR_VA (MOD0 + 0x2000u)
+#define CATCH_VA (MOD0 + 0x2100u)
+#define CATCH_FOO_VA (MOD0 + 0x2180u)
+#define CONT_CATCH (MOD0 + 0x3000u)
+#define EXCEPT_H (MOD7 + 0x0100u)
+#define FINALLY_H (MOD7 + 0x0200u)
+#define CONTINUE_H (MOD7 + 0x0300u)
+#define EXCEPT_BLOCK (MOD7 + 0x1000u)
+
+static struct {
+    int dtor_calls, finally_unwinds, finally_searches, foo_catches, unhandled;
+    uint32_t caught, seen_code, seen_addr, last_unhandled;
+    int order[8], norder;
+} g_ev;
+
+static uint32_t arg(int i) {
+    return MEM32(g_esp + 4u + 4u * (uint32_t)i);
+}
+static void ret(void) {
+    g_esp += 4;
+}
+
+static void f_dtor(void) {
+    g_ev.dtor_calls++;
+    g_ev.order[g_ev.norder++ % 8] = 2;
+    ret();
+}
+static void f_catch(void) {
+    g_ev.caught = MEM32(g_ebp - 0x14u);
+    g_eax = CONT_CATCH;
+    ret();
+}
+static void f_catch_foo(void) {
+    g_ev.foo_catches++;
+    g_eax = CONT_CATCH;
+    ret();
+}
+static void f_except(void) {
+    uint32_t er = arg(0), frame = arg(1);
+    g_eax = 1;
+    if (!(MEM32(er + 4) & 2u)) {
+        g_ev.seen_code = MEM32(er);
+        sc3k_eh_rtl_unwind(frame, 0, er, 0);
+        g_ebp = frame + 0x10u;
+        recomp_eh_jump_hook(EXCEPT_BLOCK);
+    }
+    ret();
+}
+static void f_finally(void) {
+    uint32_t er = arg(0);
+    if (MEM32(er + 4) & 2u)
+        g_ev.finally_unwinds++, g_ev.order[g_ev.norder++ % 8] = 1;
+    else
+        g_ev.finally_searches++;
+    g_eax = 1;
+    ret();
+}
+static void f_continue(void) {
+    uint32_t er = arg(0);
+    g_ev.seen_code = MEM32(er), g_ev.seen_addr = MEM32(er + 0x0C);
+    g_eax = 0;
+    ret();
+}
+
+const recomp_dispatch_entry_t recomp_dispatch_table[] = {
+    {DTOR_VA, f_dtor},    {CATCH_VA, f_catch},    {CATCH_FOO_VA, f_catch_foo},
+    {EXCEPT_H, f_except}, {FINALLY_H, f_finally}, {CONTINUE_H, f_continue},
+};
+const uint32_t recomp_dispatch_count = sizeof recomp_dispatch_table / sizeof recomp_dispatch_table[0];
+
+static void put32(uint32_t va, const uint32_t *v, int n) {
+    for (int i = 0; i < n; i++)
+        MEM32(va + 4u * (uint32_t)i) = v[i];
+}
+
+static void build_image(void) {
+    CHECK(hle_vm_reserve(MOD0, MOD_SIZE) == MOD0 && hle_vm_reserve(MOD7, MOD_SIZE) == MOD7, "map modules 0 and 7");
+    uint8_t stub[6] = {0xB8, 0, 0, 0, 0, 0xE9};
+    uint32_t fi = FUNCINFO;
+    memcpy(stub + 1, &fi, 4);
+    memcpy((void *)ADDR(CXX_STUB), stub, sizeof stub);
+    put32(FUNCINFO, (const uint32_t[]){0x19930520u, 2, UNWINDMAP, 1, TRYMAP}, 5);
+    put32(UNWINDMAP, (const uint32_t[]){0xFFFFFFFFu, 0, 0, DTOR_VA}, 4);
+    put32(TRYMAP, (const uint32_t[]){0, 1, 2, 2, HANDLERS}, 5);
+    put32(HANDLERS, (const uint32_t[]){0, TD_FOO, 0, CATCH_FOO_VA, 0, TD_INT, (uint32_t)-0x14, CATCH_VA}, 8);
+    put32(TD_INT, (const uint32_t[]){0, 0}, 2);
+    memcpy((void *)ADDR(TD_INT + 8), ".H", 3);
+    memcpy((void *)ADDR(TD_FOO + 8), ".?AVfoo@@", 10);
+    put32(THROWINFO, (const uint32_t[]){0, 0, 0, CTA}, 4);
+    put32(CTA, (const uint32_t[]){1, CT_INT}, 2);
+    put32(CT_INT, (const uint32_t[]){1, TD_INT, 0, 0xFFFFFFFFu, 0, 4, 0}, 7);
+    MEM32(THROWN) = 42;
+    put32(THROW_ARGS, (const uint32_t[]){0x19930520u, THROWN, THROWINFO}, 3);
+}
+
+static void test_modules(void) {
+    char name[32];
+    for (uint32_t i = 0; i < 41; i++) {
+        snprintf(name, sizeof name, "MOD%02u.DLL", i);
+        sc3k_eh_register_module(MOD0 + i * MOD_STEP, MOD_SIZE, name);
+    }
+    int ok = 1;
+    for (uint32_t i = 0; i < 41; i++) {
+        uint32_t b = MOD0 + i * MOD_STEP;
+        ok = ok && sc3k_eh_addr_in_code(b, 1) && sc3k_eh_addr_in_code(b + MOD_SIZE - 1, 1) &&
+             sc3k_eh_addr_in_code(b, MOD_SIZE) && !sc3k_eh_addr_in_code(b + MOD_SIZE, 1) &&
+             !sc3k_eh_addr_in_code(b + MOD_SIZE - 4, 8) && !sc3k_eh_addr_in_code(b - 1, 1);
+    }
+    CHECK(ok, "41 modules: inside, last byte, whole span, gaps and straddles");
+    uint32_t last_end = MOD0 + 40u * MOD_STEP + MOD_SIZE;
+    CHECK(last_end <= 0x00DB0000u, "test layout stays inside the dense span (0x%08X)", last_end);
+    CHECK(!sc3k_eh_addr_in_code(0, 4) && !sc3k_eh_addr_in_code(0xFFFFFFF0u, 0x20) &&
+              !sc3k_eh_addr_in_code(0x003FFFFFu, 2),
+          "null, wrap-around and below-the-first-module");
+    sc3k_eh_register_module(MOD0 + MOD_SIZE - 0x1000u, 0x12000u, "OVERLAP.DLL");
+    CHECK(!sc3k_eh_addr_in_code(MOD0 + MOD_SIZE + 0x100u, 1), "an overlapping registration is ignored");
+    sc3k_eh_register_module(0x00D00000u, 0, "EMPTY.DLL");
+    CHECK(!sc3k_eh_addr_in_code(0x00D00000u, 1), "an empty registration is ignored");
+    uint32_t rva = 0;
+    const char *m = sc3k_eh_module_of(MOD0 + 17u * MOD_STEP + 0x1234u, &rva);
+    CHECK(m && !strcmp(m, "MOD17.DLL") && rva == 0x1234u, "module_of: %s+0x%X", m ? m : "?", rva);
+    for (uint32_t i = 0; i < 87; i++)
+        sc3k_eh_register_module(0x01000000u + i * 0x10000u, 0x8000u, "FILL.DLL");
+    CHECK(sc3k_eh_addr_in_code(0x01000000u + 86u * 0x10000u, 4), "128th module registered");
+    sc3k_eh_register_module(0x02000000u, 0x8000u, "SPILL.DLL");
+    CHECK(!sc3k_eh_addr_in_code(0x02000000u, 4), "the 129th module is refused");
+}
+
+static int g_thread_sig;
+static void *probe_thread(void *arg) {
+    sc3k_eh_thread_init();
+    g_thread_sig = sc3k_eh_probe(*(uint32_t *)arg, 1, 0);
+    return NULL;
+}
+
+static void test_faults(void) {
+    long page = getpagesize();
+    CHECK(page == 16384, "host page size %ld", page);
+    uint32_t va = hle_vm_reserve(0x30000000u, 0x10000u);
+    CHECK(va == 0x30000000u, "reserve 64 KB of guest memory");
+    CHECK(mprotect((void *)ADDR(va + 0x4000u), 0x4000, PROT_NONE) == 0, "guard page");
+    CHECK(mprotect((void *)ADDR(va + 0x8000u), 0x4000, PROT_READ) == 0, "read-only page");
+    CHECK(sc3k_eh_probe(va, 0x4000u, 1) == 0, "a writable page probes clean");
+    int sig = sc3k_eh_probe(va + 0x3FFFu, 2, 0);
+    CHECK(sig == SIGBUS, "a read across the 16 KB boundary into PROT_NONE is SIGBUS (got %d)", sig);
+    CHECK(sc3k_eh_probe(va + 0x8000u, 0x4000u, 0) == 0, "a read-only page reads");
+    sig = sc3k_eh_probe(va + 0xBFFFu, 1, 1);
+    CHECK(sig == SIGBUS || sig == SIGSEGV, "a write to a read-only page faults (got %d)", sig);
+    sig = sc3k_eh_probe(va + 0x10000u, 4, 0);
+    CHECK(sig == SIGBUS || sig == SIGSEGV, "past the reservation faults (got %d)", sig);
+    CHECK(sc3k_eh_probe(0xFFFFFFF0u, 0x20, 0) != 0, "a wrapping range is refused");
+    int recovered = 0;
+    for (int i = 0; i < 2000; i++)
+        recovered += sc3k_eh_probe(va + 0x4000u + (uint32_t)(i % 16) * 1024u, 1, i % 2) != 0;
+    CHECK(recovered == 2000, "2000 consecutive fault recoveries (%d)", recovered);
+    CHECK(sc3k_eh_probe(va + 0xC000u, 0x4000u, 1) == 0, "the alternate stack is still sound after recoveries");
+    uint32_t bad = va + 0x4000u;
+    pthread_t t;
+    pthread_create(&t, NULL, probe_thread, &bad);
+    pthread_join(t, NULL);
+    CHECK(g_thread_sig == SIGBUS, "recovery on a second thread (got %d)", g_thread_sig);
+}
+
+/* A VC6 ebp frame: push ebp; mov ebp, esp; sub esp, 0x40; [ebp-0x10] = esp. */
+typedef struct {
+    uint32_t entry_esp, ebp, esp;
+} frame_t;
+static frame_t prologue(void) {
+    frame_t f;
+    f.entry_esp = g_esp;
+    PUSH32(g_esp, g_ebp);
+    f.ebp = g_ebp = g_esp;
+    f.esp = g_esp = g_ebp - 0x40u;
+    MEM32(g_ebp - 0x10u) = g_esp;
+    return f;
+}
+static void epilogue(const frame_t *f) {
+    g_esp = f->ebp;
+    g_ebp = MEM32(g_esp);
+    g_esp = f->entry_esp;
+}
+static void push_rec(uint32_t rec, uint32_t handler) {
+    MEM32(rec) = MEM32(g_fs_base);
+    MEM32(rec + 4) = handler;
+    MEM32(g_fs_base) = rec;
+}
+
+static void test_cxx(void) {
+    memset(&g_ev, 0, sizeof g_ev);
+    uint32_t outer_esp = g_esp, outer_ebp = g_ebp, chain = MEM32(g_fs_base);
+    frame_t fr = prologue();
+    uint32_t rec = fr.ebp - 12u, inner = fr.ebp - 0x30u;
+    push_rec(rec, CXX_STUB);
+    MEM32(rec + 8) = 1;
+    push_rec(inner, FINALLY_H);
+    static const uint32_t conts[] = {CONT_CATCH, 0};
+    recomp_ehframe_t f;
+    memset(&f, 0, sizeof f);
+    f.entry_esp = fr.entry_esp, f.func = MOD0 + 0x2800u, f.off = 4, f.resume_at = conts;
+    recomp_eh_push(&f);
+    if (setjmp(f.jb)) {
+        CHECK(f.resume == CONT_CATCH && g_eax == CONT_CATCH, "catch continues at 0x%08X", f.resume);
+        CHECK(g_ebp == fr.ebp && g_esp == fr.esp, "frame registers restored (ebp 0x%08X esp 0x%08X)", g_ebp, g_esp);
+        CHECK(g_ev.caught == 42 && g_ev.foo_catches == 0, "catch(int) bound 42; catch(foo&) skipped");
+        CHECK(g_ev.finally_searches == 1 && g_ev.finally_unwinds == 1 && g_ev.dtor_calls == 1,
+              "search pass, then unwind: finally %d/%d, dtor %d", g_ev.finally_searches, g_ev.finally_unwinds,
+              g_ev.dtor_calls);
+        CHECK(g_ev.norder == 2 && g_ev.order[0] == 1 && g_ev.order[1] == 2, "inner frames unwind before locals");
+        CHECK(MEM32(g_fs_base) == rec && MEM32(rec + 8) == 2, "fs:[0] at the catching frame, state past the try");
+        MEM32(g_fs_base) = MEM32(rec);
+        recomp_eh_pop(&f);
+        epilogue(&fr);
+        CHECK(g_esp == outer_esp && g_ebp == outer_ebp && MEM32(g_fs_base) == chain, "caller state intact");
+        return;
+    }
+    sc3k_eh_raise_exception(0xE06D7363u, 1, 3, THROW_ARGS);
+    CHECK(0, "a caught C++ throw returned");
+}
+
+static void test_seh(void) {
+    memset(&g_ev, 0, sizeof g_ev);
+    uint32_t chain = MEM32(g_fs_base);
+    frame_t fr = prologue();
+    uint32_t rec = fr.ebp - 0x10u, inner = fr.ebp - 0x30u;
+    push_rec(rec, EXCEPT_H);
+    push_rec(inner, FINALLY_H);
+    static const uint32_t conts[] = {EXCEPT_BLOCK, 0};
+    recomp_ehframe_t f;
+    memset(&f, 0, sizeof f);
+    f.entry_esp = fr.entry_esp, f.func = MOD7 + 0x800u, f.off = 4, f.resume_at = conts;
+    recomp_eh_push(&f);
+    CHECK(recomp_eh_owner(fr.esp) == &f, "guest longjmp finds the owning body");
+    if (setjmp(f.jb)) {
+        CHECK(f.resume == EXCEPT_BLOCK && g_ev.seen_code == 0xC0000005u, "__except entered for 0x%08X", g_ev.seen_code);
+        CHECK(g_ev.finally_searches == 1 && g_ev.finally_unwinds == 1, "RtlUnwind ran the inner __finally");
+        CHECK(MEM32(g_fs_base) == rec, "RtlUnwind popped down to the target frame");
+        MEM32(g_fs_base) = MEM32(rec);
+        recomp_eh_pop(&f);
+        epilogue(&fr);
+        CHECK(MEM32(g_fs_base) == chain, "chain restored");
+        return;
+    }
+    sc3k_eh_raise_exception(0xC0000005u, 0, 0, 0);
+    CHECK(0, "a handled access violation returned");
+}
+
+static void record_unhandled(uint32_t code, uint32_t flags, uint32_t nargs, uint32_t args_va) {
+    (void)flags, (void)nargs, (void)args_va;
+    g_ev.unhandled++, g_ev.last_unhandled = code;
+}
+
+static void test_continue_and_unhandled(void) {
+    memset(&g_ev, 0, sizeof g_ev);
+    sc3k_eh_unhandled_hook = record_unhandled;
+    uint32_t chain = MEM32(g_fs_base);
+    frame_t fr = prologue();
+    push_rec(fr.ebp - 0x10u, CONTINUE_H);
+    g_eax = 0x1234u;
+    uint32_t esp = g_esp;
+    sc3k_eh_raise_exception(0x80000001u, 0, 0, 0);
+    CHECK(g_ev.seen_code == 0x80000001u && !g_ev.unhandled && g_eax == 0x1234u && g_esp == esp,
+          "ContinueExecution returns to the raiser with registers intact");
+    sc3k_eh_raise_exception(0x80000002u, 1, 0, 0);
+    CHECK(g_ev.unhandled == 1 && g_ev.last_unhandled == 0x80000002u, "a continued noncontinuable is unhandled");
+    recomp_trap_hook(0x80000003u, MOD7 + 0x4444u);
+    CHECK(g_ev.seen_code == 0x80000003u && g_ev.seen_addr == MOD7 + 0x4444u, "trap dispatched with its address");
+    MEM32(g_fs_base) = chain;
+    epilogue(&fr);
+    g_ev.unhandled = 0;
+    sc3k_eh_raise_exception(0x406D1388u, 0, 0, 0);
+    CHECK(!g_ev.unhandled, "SetThreadName notification ignored");
+    sc3k_eh_raise_exception(0xE06D7363u, 1, 3, THROW_ARGS);
+    CHECK(g_ev.unhandled == 1, "a throw with no frames reaches the unhandled hook");
+    sc3k_eh_unhandled_hook = NULL;
+}
+
+static void write_file(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    if (f) fputs(text, f), fclose(f);
+}
+
+static void test_manifest(const char *dir) {
+    char path[1024], found[1024];
+    sc3k_manifest_entry_t m[8];
+    snprintf(path, sizeof path, "%s/modules_manifest.tsv", dir);
+    write_file(path,
+               "name\tguest_path\tpe_relpath\tbase_hex\tspan_hex\tentry_hex\trsrc_rva_hex\trsrc_size_hex\tis_main\n"
+               "SC3U.exe\tC:\\Apps\\SC3U.exe\tpe/SC3U.exe\t0x00400000\t0x11B000\t0x004A2B30\t0x110000\t0xA000\t1\n"
+               "# comment\n\n"
+               "MSVCRT.DLL\tC:\\Apps\\MSVCRT.DLL\tpe/MSVCRT.DLL\t0x00520000\t0x2D000\t0\t0x2A000\t0x400\t0\n"
+               "UV.DLL\tC:\\Apps\\UV.DLL\t/abs/UV.DLL\t00550000\t1C000\t00551000\t0\t0\t0\n");
+    int n = sc3k_host_load_manifest(path, m, 8);
+    char want[1100];
+    snprintf(want, sizeof want, "%s/pe/SC3U.exe", dir);
+    CHECK(n == 3, "manifest rows: %d", n);
+    CHECK(n == 3 && m[0].is_main && m[0].base == 0x00400000u && m[0].entry == 0x004A2B30u &&
+              m[0].rsrc_size == 0xA000u && !strcmp(m[0].pe_path, want) &&
+              !strcmp(m[0].guest_path, "C:\\Apps\\SC3U.exe"),
+          "main row parsed, pe path relative to the manifest");
+    CHECK(n == 3 && !strcmp(m[2].pe_path, "/abs/UV.DLL") && m[2].base == 0x00550000u && !m[2].is_main,
+          "absolute pe path and bare hex");
+    CHECK(sc3k_host_load_manifest(path, m, 2) == -1, "capacity overflow rejected");
+    static const char *const bad[] = {
+        "A\tg\tp\t0x00400000\t0x1000\t0\t0\t0\t1\nB\tg\tp\t0x00400000\t0x1000\t0\t0\t0\t0\n",
+        "A\tg\tp\t0x00400000\t0x1000\t0\t0\t0\t1\nB\tg\tp\t0x00410000\t0x1000\t0\t0\t0\t1\n",
+        "A\tg\tp\t0x00400000\t0x1000\t0\t0\t0\t0\n",
+        "A\tg\tp\t0x00401000\t0x1000\t0\t0\t0\t1\n",
+        "A\tg\tp\t0x0040000Z\t0x1000\t0\t0\t0\t1\n",
+        "A\tg\tp\t0x00400000\t0x1000\t0\t0\t1\n",
+        "A\tg\tp\t0x00400000\t0x1000\t0x00500000\t0\t0\t1\n",
+        "A\tg\tp\t0x00400000\t0\t0\t0\t0\t1\n",
+        "A\tg\tp\t0x00400000\t0x1000\t0\t0\t0\t2\n",
+    };
+    static const char *const why[] = {"overlap",        "two mains",          "no main",    "unaligned base", "bad hex",
+                                      "missing column", "entry outside span", "empty span", "is_main 2"};
+    char bpath[1100];
+    snprintf(bpath, sizeof bpath, "%s/bad.tsv", dir);
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        write_file(bpath, bad[i]);
+        CHECK(sc3k_host_load_manifest(bpath, m, 8) == -1, "rejects: %s", why[i]);
+    }
+    CHECK(sc3k_host_load_manifest("/nonexistent/modules_manifest.tsv", m, 8) == -1, "missing file");
+    setenv("SC3K_MANIFEST", "/env/manifest.tsv", 1);
+    CHECK(sc3k_host_find_manifest("/cli/manifest.tsv", found, sizeof found) && !strcmp(found, "/cli/manifest.tsv"),
+          "--manifest wins");
+    CHECK(sc3k_host_find_manifest(NULL, found, sizeof found) && !strcmp(found, "/env/manifest.tsv"),
+          "SC3K_MANIFEST next");
+    unsetenv("SC3K_MANIFEST");
+}
+
+static int g_ran;
+static void mark_ran(void *ud) {
+    g_ran = *(int *)ud;
+}
+
+static void test_host_services(const char *dir) {
+    char game[1024], user[1024];
+    snprintf(game, sizeof game, "%s", dir);
+    snprintf(user, sizeof user, "%s/user/nested/", dir);
+    sc3k_host_set_dirs(game, user);
+    struct stat st;
+    CHECK(stat(sc3k_user_dir(), &st) == 0 && S_ISDIR(st.st_mode), "user dir created: %s", sc3k_user_dir());
+    size_t n = strlen(sc3k_user_dir());
+    CHECK(n && sc3k_user_dir()[n - 1] != '/' && strstr(sc3k_user_dir(), "user/nested"), "user dir normalised");
+    CHECK(sc3k_game_dir()[0] == '/', "game dir absolute: %s", sc3k_game_dir());
+    int v = 7;
+    sc3k_host_run_on_main(mark_ran, &v);
+    CHECK(g_ran == 7, "run_on_main without SDL runs inline");
+    CHECK(sc3k_host_sdl_window(0) == NULL && sc3k_host_guest_hwnd(NULL) == 0, "no window mapping without a window");
+    CHECK(!sc3k_host_is_headless(), "headless off by default");
+    sc3k_host_set_cursor_argb(NULL, 32, 32, 0, 0);
+    sc3k_host_set_default_cursor();
+}
+
+int main(int argc, char **argv) {
+    const char *dir = argc > 1 ? argv[1] : ".";
+    hle_mem_init();
+    CHECK((uintptr_t)g_mem_base == (uintptr_t)RECOMP_MEM_BASE, "guest block at RECOMP_MEM_BASE (%p)",
+          (void *)g_mem_base);
+    sc3k_eh_init();
+    test_modules();
+    test_faults();
+    build_image();
+    mach_enter();
+    CHECK(MEM32(g_fs_base + 0x18) == g_fs_base && MEM32(g_fs_base) == 0xFFFFFFFFu, "TEB self at fs:[0x18]");
+    test_cxx();
+    test_seh();
+    test_continue_and_unhandled();
+    mach_leave();
+    test_manifest(dir);
+    test_host_services(dir);
+    printf("selftest_host: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}
