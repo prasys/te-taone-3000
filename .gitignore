@@ -1,0 +1,49 @@
+# Local work, lifted output, builds, caches, and Python env
+work/
+.venv/
+build/
+build-*/
+src/lifted/
+
+# Copyrighted game binaries, archives, and extracted artifacts
+*.exe
+*.EXE
+*.dll
+*.DLL
+*.dat
+*.DAT
+*.ixf
+*.IXF
+*.xa
+*.XA
+*.sc3
+*.SC3
+*.tga
+*.TGA
+*.bmp
+*.BMP
+*.wav
+*.WAV
+*.pak
+*.cab
+*.CAB
+*.bin
+
+# Runtime dumps, GPU captures, shaders, and logs
+*.ppm
+*.gputrace/
+*.metallib
+*.ir8
+*.msl
+*.log
+
+# Build & OS artifacts
+*.o
+*.a
+*.dylib
+*.so
+*.app/
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
