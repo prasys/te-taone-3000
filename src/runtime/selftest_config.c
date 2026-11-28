@@ -26,9 +26,13 @@ static int nearf(float a, float b) {
 
 static void clear_env(void) {
     static const char *const vars[] = {
-        "SC3K_PRESET",     "SC3K_POTATO",   "SC3K_SCALE_MODE",  "SC3K_RETINA_SCALE", "SC3K_FPS_CAP", "SC3K_HUD_SCALE",
-        "SC3K_SKIP_INTRO", "SC3K_HEADLESS", "SC3K_AUDIO",       "SC3K_AUDIO_VOLUME", "SC3K_PERF",    "SC3K_PERMISSIVE",
-        "SC3K_START_W",    "SC3K_START_H",  "SC3K_DUMP_FRAMES", "SC3K_DUMP_DIR",
+        "SC3K_PRESET",        "SC3K_POTATO",       "SC3K_SCALE_MODE",      "SC3K_RETINA_SCALE",    "SC3K_FPS_CAP",
+        "SC3K_HUD_SCALE",     "SC3K_SKIP_INTRO",   "SC3K_HEADLESS",        "SC3K_AUDIO",           "SC3K_AUDIO_VOLUME",
+        "SC3K_PERF",          "SC3K_PERMISSIVE",   "SC3K_START_W",         "SC3K_START_H",         "SC3K_DUMP_FRAMES",
+        "SC3K_DUMP_DIR",      "SC3K_FULLSCREEN",   "SC3K_SHARPNESS",       "SC3K_GPU_GLYPHS",      "SC3K_GPU_THREAD",
+        "SC3K_MODERN_CAMERA", "SC3K_CAMERA_SPEED", "SC3K_CAMERA_DRAG_DIV", "SC3K_CAMERA_DEADZONE", "SC3K_OVERSCROLL",
+        "SC3K_EDGE_SLIDE",    "SC3K_ARROWS_KEEP",  "SC3K_BIG_CITY",        "SC3K_MAP_SIZE",        "SC3K_SIM_SCROLL",
+        "SC3K_SIM_CLOCK_MS",  "SC3K_SIREN_FIX",    "SC3K_LV_FIX",          "SC3K_NO_CHURN",
     };
     for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
         unsetenv(vars[i]);
@@ -37,7 +41,7 @@ static void clear_env(void) {
 static void check_defaults(void) {
     sc3k_config_t c;
     sc3k_config_defaults(&c);
-    CHECK(c.scale_mode == SC3K_SCALE_NEAREST, "default scale_mode nearest");
+    CHECK(c.scale_mode == SC3K_SCALE_SHARP, "default scale_mode sharp");
     CHECK(c.retina_scale == SC3K_RETINA_AUTO, "default retina_scale auto");
     CHECK(c.fps_cap == 60, "default fps_cap 60");
     CHECK(nearf(c.hud_scale, 0.0f), "default hud_scale 0 (auto)");
@@ -50,6 +54,21 @@ static void check_defaults(void) {
     CHECK(c.permissive == 0, "default permissive 0");
     CHECK(c.start_w == 1024 && c.start_h == 768, "default window 1024x768");
     CHECK(c.dump_frames[0] == 0 && c.dump_dir[0] == 0, "default dump strings empty");
+
+    CHECK(c.fullscreen == 0, "default fullscreen 0");
+    CHECK(nearf(c.sharpness, 0.55f), "default sharpness 0.55");
+    CHECK(c.gpu_glyphs == 1 && c.gpu_thread == 1, "default gpu glyph/thread on");
+    CHECK(c.modern_camera == 1, "default modern_camera 1");
+    CHECK(nearf(c.camera_scroll_speed, 24.0f), "default scroll speed 24");
+    CHECK(c.camera_drag_divisor == 3, "default drag divisor 3");
+    CHECK(nearf(c.camera_drag_deadzone, 4.0f), "default drag deadzone 4");
+    CHECK(c.camera_overscroll == 75, "default overscroll 75");
+    CHECK(c.camera_edge_slide == 1 && c.camera_arrows_keep == 1, "default camera slide/arrows on");
+    CHECK(c.big_city_enabled == 1 && c.big_city_size == 512, "default big city 512");
+    CHECK(c.sim_run_while_scrolling == 1, "default sim runs while scrolling");
+    CHECK(c.sim_clock_ms == 50, "default sim clock 50ms");
+    CHECK(c.sim_siren_fix == 1 && c.sim_lv_wrap_fix == 1, "default sim fixes on");
+    CHECK(c.sim_no_churn == 0, "default sim_no_churn 0");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_BALANCED, "defaults detect BALANCED");
 }
 
@@ -66,7 +85,7 @@ static void check_presets(void) {
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_POTATO, "detect POTATO");
 
     sc3k_config_apply_preset(&c, SC3K_PRESET_BALANCED);
-    CHECK(c.scale_mode == SC3K_SCALE_NEAREST && c.retina_scale == SC3K_RETINA_AUTO, "balanced mode/retina");
+    CHECK(c.scale_mode == SC3K_SCALE_SHARP && c.retina_scale == SC3K_RETINA_AUTO, "balanced mode/retina");
     CHECK(c.fps_cap == 60 && c.potato == 0, "balanced fps/flag");
     CHECK(c.start_w == 1024 && c.start_h == 768, "balanced window");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_BALANCED, "detect BALANCED");
@@ -80,6 +99,8 @@ static void check_presets(void) {
     sc3k_config_apply_preset(&c, SC3K_PRESET_POTATO);
     c.skip_intro = 0;
     c.audio_volume = 0.2f;
+    c.sharpness = 0.9f;
+    c.big_city_size = 1024;
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_POTATO, "non-preset fields do not change detection");
 
     c.fps_cap = 50;
@@ -101,13 +122,48 @@ static void check_names(void) {
     CHECK(sc3k_config_parse_preset("Potato") == SC3K_PRESET_POTATO, "preset parse is case-insensitive");
     CHECK(sc3k_config_parse_preset("bogus") == -1, "invalid preset returns -1");
     CHECK(sc3k_config_parse_preset(NULL) == -1, "NULL preset returns -1");
+}
 
+static void check_scale_modes(void) {
     CHECK(!strcmp(sc3k_config_scale_mode_name(SC3K_SCALE_NEAREST), "nearest"), "scale name nearest");
+    CHECK(!strcmp(sc3k_config_scale_mode_name(SC3K_SCALE_LINEAR), "linear"), "scale name linear");
     CHECK(!strcmp(sc3k_config_scale_mode_name(SC3K_SCALE_METALFX), "metalfx"), "scale name metalfx");
+    CHECK(!strcmp(sc3k_config_scale_mode_name(SC3K_SCALE_SHARP), "sharp"), "scale name sharp");
+    CHECK(!strcmp(sc3k_config_scale_mode_name(SC3K_SCALE_INTEGER), "integer"), "scale name integer");
     CHECK(sc3k_config_scale_mode_name((sc3k_scale_mode_t)-1) == NULL, "out-of-range scale name NULL");
+    CHECK(sc3k_config_scale_mode_name((sc3k_scale_mode_t)5) == NULL, "past-end scale name NULL");
+
     CHECK(sc3k_config_parse_scale_mode("LINEAR") == SC3K_SCALE_LINEAR, "scale parse linear");
+    CHECK(sc3k_config_parse_scale_mode("sharp") == SC3K_SCALE_SHARP, "scale parse sharp");
+    CHECK(sc3k_config_parse_scale_mode("integer") == SC3K_SCALE_INTEGER, "scale parse integer");
     CHECK(sc3k_config_parse_scale_mode("fx") == SC3K_SCALE_METALFX, "alias fx -> metalfx");
+    CHECK(sc3k_config_parse_scale_mode("spatial") == SC3K_SCALE_METALFX, "alias spatial -> metalfx");
+    CHECK(sc3k_config_parse_scale_mode("smooth") == SC3K_SCALE_LINEAR, "alias smooth -> linear");
+    CHECK(sc3k_config_parse_scale_mode("sharp-bilinear") == SC3K_SCALE_SHARP, "alias sharp-bilinear -> sharp");
+    CHECK(sc3k_config_parse_scale_mode("cas") == SC3K_SCALE_SHARP, "alias cas -> sharp");
+    CHECK(sc3k_config_parse_scale_mode("int") == SC3K_SCALE_INTEGER, "alias int -> integer");
+    CHECK(sc3k_config_parse_scale_mode("pixel") == SC3K_SCALE_INTEGER, "alias pixel -> integer");
     CHECK(sc3k_config_parse_scale_mode("bogus") == -1, "invalid scale mode returns -1");
+    CHECK(sc3k_config_parse_scale_mode(NULL) == -1, "NULL scale mode returns -1");
+}
+
+static void check_snap(void) {
+    CHECK(sc3k_config_snap_map_size(0) == 256, "snap 0 -> 256");
+    CHECK(sc3k_config_snap_map_size(256) == 256, "snap 256 -> 256");
+    CHECK(sc3k_config_snap_map_size(384) == 256, "snap 384 -> 256");
+    CHECK(sc3k_config_snap_map_size(385) == 512, "snap 385 -> 512");
+    CHECK(sc3k_config_snap_map_size(512) == 512, "snap 512 -> 512");
+    CHECK(sc3k_config_snap_map_size(575) == 512, "snap 575 -> 512");
+    CHECK(sc3k_config_snap_map_size(600) == 640, "snap 600 -> 640");
+    CHECK(sc3k_config_snap_map_size(640) == 640, "snap 640 -> 640");
+    CHECK(sc3k_config_snap_map_size(704) == 768, "snap 704 -> 768");
+    CHECK(sc3k_config_snap_map_size(768) == 768, "snap 768 -> 768");
+    CHECK(sc3k_config_snap_map_size(832) == 896, "snap 832 -> 896");
+    CHECK(sc3k_config_snap_map_size(900) == 896, "snap 900 -> 896");
+    CHECK(sc3k_config_snap_map_size(960) == 1024, "snap 960 -> 1024");
+    CHECK(sc3k_config_snap_map_size(1024) == 1024, "snap 1024 -> 1024");
+    CHECK(sc3k_config_snap_map_size(2048) == 1024, "snap 2048 -> 1024");
+    CHECK(sc3k_config_snap_map_size(-5) == 256, "snap negative -> 256");
 }
 
 static void check_env(void) {
@@ -174,6 +230,89 @@ static void check_env(void) {
     clear_env();
 }
 
+static void check_env_camera_mods(void) {
+    sc3k_config_t c;
+    clear_env();
+
+    sc3k_config_defaults(&c);
+    setenv("SC3K_FULLSCREEN", "1", 1);
+    setenv("SC3K_SHARPNESS", "0.9", 1);
+    setenv("SC3K_GPU_GLYPHS", "0", 1);
+    setenv("SC3K_GPU_THREAD", "0", 1);
+    setenv("SC3K_MODERN_CAMERA", "0", 1);
+    setenv("SC3K_CAMERA_SPEED", "41.5", 1);
+    setenv("SC3K_CAMERA_DRAG_DIV", "7", 1);
+    setenv("SC3K_CAMERA_DEADZONE", "9.5", 1);
+    setenv("SC3K_OVERSCROLL", "88", 1);
+    setenv("SC3K_EDGE_SLIDE", "0", 1);
+    setenv("SC3K_ARROWS_KEEP", "0", 1);
+    setenv("SC3K_BIG_CITY", "0", 1);
+    setenv("SC3K_MAP_SIZE", "600", 1);
+    setenv("SC3K_SIM_SCROLL", "0", 1);
+    setenv("SC3K_SIM_CLOCK_MS", "33", 1);
+    setenv("SC3K_SIREN_FIX", "0", 1);
+    setenv("SC3K_LV_FIX", "0", 1);
+    setenv("SC3K_NO_CHURN", "1", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.fullscreen == 1, "SC3K_FULLSCREEN applied");
+    CHECK(nearf(c.sharpness, 0.9f), "SC3K_SHARPNESS applied");
+    CHECK(c.gpu_glyphs == 0 && c.gpu_thread == 0, "SC3K_GPU_GLYPHS/THREAD applied");
+    CHECK(c.modern_camera == 0, "SC3K_MODERN_CAMERA applied");
+    CHECK(nearf(c.camera_scroll_speed, 41.5f), "SC3K_CAMERA_SPEED applied");
+    CHECK(c.camera_drag_divisor == 7, "SC3K_CAMERA_DRAG_DIV applied");
+    CHECK(nearf(c.camera_drag_deadzone, 9.5f), "SC3K_CAMERA_DEADZONE applied");
+    CHECK(c.camera_overscroll == 88, "SC3K_OVERSCROLL applied");
+    CHECK(c.camera_edge_slide == 0 && c.camera_arrows_keep == 0, "SC3K_EDGE_SLIDE/ARROWS_KEEP applied");
+    CHECK(c.big_city_enabled == 0, "SC3K_BIG_CITY applied");
+    CHECK(c.big_city_size == 640, "SC3K_MAP_SIZE snapped to 640");
+    CHECK(c.sim_run_while_scrolling == 0, "SC3K_SIM_SCROLL applied");
+    CHECK(c.sim_clock_ms == 33, "SC3K_SIM_CLOCK_MS applied");
+    CHECK(c.sim_siren_fix == 0 && c.sim_lv_wrap_fix == 0 && c.sim_no_churn == 1, "sim fixes applied");
+
+    clear_env();
+    sc3k_config_defaults(&c);
+    setenv("SC3K_SHARPNESS", "2.0", 1);
+    setenv("SC3K_CAMERA_SPEED", "200", 1);
+    setenv("SC3K_CAMERA_DRAG_DIV", "0", 1);
+    setenv("SC3K_CAMERA_DEADZONE", "-1", 1);
+    setenv("SC3K_OVERSCROLL", "99", 1);
+    setenv("SC3K_SIM_CLOCK_MS", "2000", 1);
+    setenv("SC3K_MAP_SIZE", "junk", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(nearf(c.sharpness, 0.55f), "out-of-range sharpness keeps default");
+    CHECK(nearf(c.camera_scroll_speed, 24.0f), "out-of-range camera speed keeps default");
+    CHECK(c.camera_drag_divisor == 3, "out-of-range drag divisor keeps default");
+    CHECK(nearf(c.camera_drag_deadzone, 4.0f), "out-of-range deadzone keeps default");
+    CHECK(c.camera_overscroll == 75, "out-of-range overscroll keeps default");
+    CHECK(c.sim_clock_ms == 50, "out-of-range sim clock keeps default");
+    CHECK(c.big_city_size == 512, "invalid map size keeps default");
+
+    clear_env();
+    sc3k_config_defaults(&c);
+    setenv("SC3K_SHARPNESS", "1.0", 1);
+    setenv("SC3K_CAMERA_SPEED", "128", 1);
+    setenv("SC3K_CAMERA_DRAG_DIV", "16", 1);
+    setenv("SC3K_CAMERA_DEADZONE", "40", 1);
+    setenv("SC3K_OVERSCROLL", "50", 1);
+    setenv("SC3K_SIM_CLOCK_MS", "1000", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(nearf(c.sharpness, 1.0f), "sharpness upper bound accepted");
+    CHECK(nearf(c.camera_scroll_speed, 128.0f), "camera speed upper bound accepted");
+    CHECK(c.camera_drag_divisor == 16, "drag divisor upper bound accepted");
+    CHECK(nearf(c.camera_drag_deadzone, 40.0f), "deadzone upper bound accepted");
+    CHECK(c.camera_overscroll == 50, "overscroll lower bound accepted");
+    CHECK(c.sim_clock_ms == 1000, "sim clock upper bound accepted");
+
+    clear_env();
+    sc3k_config_defaults(&c);
+    setenv("SC3K_SHARPNESS", "0.1", 1);
+    setenv("SC3K_PRESET", "quality", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.scale_mode == SC3K_SCALE_METALFX, "preset applies before knob overrides");
+    CHECK(nearf(c.sharpness, 0.1f), "knob override wins over preset defaults");
+    clear_env();
+}
+
 static void check_dump_frames(void) {
     sc3k_config_t c;
     sc3k_config_defaults(&c);
@@ -237,6 +376,24 @@ static void check_ini_roundtrip(void) {
     c.permissive = 1;
     c.start_w = 1280;
     c.start_h = 720;
+    c.fullscreen = 1;
+    c.sharpness = 0.35f;
+    c.gpu_glyphs = 0;
+    c.gpu_thread = 0;
+    c.modern_camera = 0;
+    c.camera_scroll_speed = 41.5f;
+    c.camera_drag_divisor = 7;
+    c.camera_drag_deadzone = 9.5f;
+    c.camera_overscroll = 88;
+    c.camera_edge_slide = 0;
+    c.camera_arrows_keep = 0;
+    c.big_city_enabled = 0;
+    c.big_city_size = 768;
+    c.sim_run_while_scrolling = 0;
+    c.sim_clock_ms = 33;
+    c.sim_siren_fix = 0;
+    c.sim_lv_wrap_fix = 0;
+    c.sim_no_churn = 1;
     snprintf(c.dump_frames, sizeof c.dump_frames, "1,4-6");
     snprintf(c.dump_dir, sizeof c.dump_dir, "/tmp/sc3k-dump");
     CHECK(sc3k_config_save(&c, dir) == 0, "save ini succeeds");
@@ -254,21 +411,40 @@ static void check_ini_roundtrip(void) {
     CHECK(loaded.perf_hud == 1 && loaded.permissive == 1, "round-trip diagnostics toggles");
     CHECK(!strcmp(loaded.dump_frames, "1,4-6"), "round-trip dump_frames");
     CHECK(!strcmp(loaded.dump_dir, "/tmp/sc3k-dump"), "round-trip dump_dir");
+    CHECK(loaded.fullscreen == 1, "round-trip fullscreen");
+    CHECK(nearf(loaded.sharpness, 0.35f), "round-trip sharpness");
+    CHECK(loaded.gpu_glyphs == 0 && loaded.gpu_thread == 0, "round-trip gpu toggles");
+    CHECK(loaded.modern_camera == 0, "round-trip modern_camera");
+    CHECK(nearf(loaded.camera_scroll_speed, 41.5f), "round-trip scroll speed");
+    CHECK(loaded.camera_drag_divisor == 7, "round-trip drag divisor");
+    CHECK(nearf(loaded.camera_drag_deadzone, 9.5f), "round-trip deadzone");
+    CHECK(loaded.camera_overscroll == 88, "round-trip overscroll");
+    CHECK(loaded.camera_edge_slide == 0 && loaded.camera_arrows_keep == 0, "round-trip camera toggles");
+    CHECK(loaded.big_city_enabled == 0 && loaded.big_city_size == 768, "round-trip big city");
+    CHECK(loaded.sim_run_while_scrolling == 0, "round-trip sim scroll");
+    CHECK(loaded.sim_clock_ms == 33, "round-trip sim clock");
+    CHECK(loaded.sim_siren_fix == 0 && loaded.sim_lv_wrap_fix == 0 && loaded.sim_no_churn == 1, "round-trip sim fixes");
     CHECK(sc3k_config_detect_preset(&loaded) == SC3K_PRESET_CUSTOM, "saved custom window detects CUSTOM");
 
     sc3k_config_t stale;
     sc3k_config_defaults(&stale);
     stale.hud_scale = 2.5f;
+    stale.sharpness = 0.95f;
     CHECK(sc3k_config_load(&stale, dir) == 0, "reload overwrites stale fields");
     CHECK(nearf(stale.hud_scale, 1.25f), "ini overwrites pre-existing hud_scale");
+    CHECK(nearf(stale.sharpness, 0.35f), "ini overwrites pre-existing sharpness");
 
     char ini_path[512];
     snprintf(ini_path, sizeof ini_path, "%s/%s", dir, SC3K_CONFIG_FILE);
     FILE *f = fopen(ini_path, "w");
     CHECK(f != NULL, "write scripted ini");
     if (f) {
-        fprintf(f, "[graphics]\npreset = potato\nfps_cap = 50\n[audio]\nvolume = 2.0\n"
-                   "[runtime]\nheadless = maybe\n[diagnostics]\ndump_frames = 2\n");
+        fprintf(f, "[graphics]\npreset = potato\nfps_cap = 50\nsharpness = 1.5\n"
+                   "[camera]\noverscroll = 150\ndrag_divisor = 99\nscroll_speed = 1\n"
+                   "[mods]\nbig_city_size = 600\nsim_clock_ms = 5000\n"
+                   "[audio]\nvolume = 2.0\n"
+                   "[runtime]\nheadless = maybe\n"
+                   "[diagnostics]\ndump_frames = 2\n");
         fclose(f);
     }
     sc3k_config_t scripted;
@@ -280,6 +456,12 @@ static void check_ini_roundtrip(void) {
     CHECK(nearf(scripted.audio_volume, 0.85f), "out-of-range ini volume ignored");
     CHECK(scripted.headless == 0, "invalid ini bool ignored");
     CHECK(!strcmp(scripted.dump_frames, "2"), "ini dump_frames parsed");
+    CHECK(nearf(scripted.sharpness, 0.55f), "out-of-range ini sharpness ignored");
+    CHECK(scripted.camera_overscroll == 75, "out-of-range ini overscroll ignored");
+    CHECK(scripted.camera_drag_divisor == 3, "out-of-range ini drag divisor ignored");
+    CHECK(nearf(scripted.camera_scroll_speed, 24.0f), "out-of-range ini scroll speed ignored");
+    CHECK(scripted.big_city_size == 640, "ini big_city_size snapped to 640");
+    CHECK(scripted.sim_clock_ms == 50, "out-of-range ini sim clock ignored");
 
     setenv("SC3K_PRESET", "balanced", 1);
     setenv("SC3K_FPS_CAP", "30", 1);
@@ -298,7 +480,10 @@ int main(void) {
     check_defaults();
     check_presets();
     check_names();
+    check_scale_modes();
+    check_snap();
     check_env();
+    check_env_camera_mods();
     check_dump_frames();
     check_ini_roundtrip();
 

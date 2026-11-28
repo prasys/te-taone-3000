@@ -92,3 +92,33 @@ Measured results are in [ANALYSIS.md](ANALYSIS.md).
 - **Status:** Implemented
 - **Decision:** `sc3k_input.c` receives SDL3 events on the Cocoa main thread into a bounded `512`-event queue guarded only by its own short mutex, so thread 0 never takes the guest machine lock. The guest thread drains it through `hle_set_pump_hook(flush_guest_input)` when its message queue is empty, and before `GetKeyState`/`GetAsyncKeyState`/`GetCursorPos`, turning events into `USER32` messages and physical key state.
 - **Rationale:** Thread 0 also serves synchronous cursor and window calls from the guest; taking the machine lock there deadlocks. Draining on the guest thread keeps message order and polled key state consistent.
+
+---
+
+## Implemented in Phase 3
+
+Measured results are in [ANALYSIS.md](ANALYSIS.md) §6.
+
+## ADR-015: Dedicated Triple-Buffered Metal GPU Thread, Sharp-Bilinear + CAS, `.fbf` GPU Glyphs, and `kCGColorSpaceSRGB` ColorSync Layer
+- **Status:** Implemented
+- **Decision:** Presentation moves to a dedicated `sc3k-gpu` pthread. A mailbox triple buffer connects it to the guest thread, and a 3-slot `dispatch_semaphore_t` ring (with `maximumDrawableCount = 3`) bounds frames in flight. The default scale mode is `sharp` (Sharp-Bilinear + CAS); `integer`, `nearest`, `linear`, and `metalfx` remain. The game's `.fbf` text is redrawn by an instanced Metal glyph pass from per-surface glyph records, and the layer is tagged `kCGColorSpaceSRGB`.
+- **Rationale:** Neither the guest thread nor the Cocoa main thread waits on GPU completion. Non-integer HiDPI scaling stays crisp without nearest-neighbour shimmer. Text is rendered at drawable resolution instead of being upscaled from `1024x768`. ColorSync gives correct colour on wide-gamut displays.
+- **Consequences:** Glyph state has its own lock (`g_glyph_mx`, ordered before the bridge lock). On thread 0 the glyph path only re-sends records the guest already latched and never touches guest memory. `--no-gpu-thread` and `--no-gpu-glyphs` restore the Phase 2 paths.
+
+## ADR-016: Fail-Closed Post-Lift C Hooks (`tools/sc3k_hooks.py`) for `512–1024` Big Cities & QoL (Replacing Windows Injection)
+- **Status:** Implemented
+- **Decision:** Big Cities and simulation and camera QoL are applied as source edits to the freshly lifted C shards (`98` hooks in `17` shards), calling into `sc3k_mods.c`. Each hook names its module and RVA and the exact instruction text it expects. A mismatch, a missing site, or a wrong `anchor16` read count (`48`) aborts the run, and `--verify` checks a tree without writing.
+- **Rationale:** Windows mods patch bytes through DLL injection and patch caves, which neither exist in nor fit a static recompilation. Editing the lifted C keeps every change reviewable and tied to one guest instruction, and a later re-lift cannot silently drop one.
+- **Consequences:** Hook bodies treat all guest data as untrusted: bounded `MEM*` reads (`hle_vm_readable_bytes`), 64-bit extent arithmetic, and size caps, falling back to the game's own value on anything unexpected.
+
+## ADR-017: Clean-Room Modern Camera (With Edit-Box Focus Guard) & Native AppKit `Cmd+,` Settings / Spaces Fullscreen
+- **Status:** Implemented
+- **Decision:** `W`/`A`/`S`/`D` pan as the arrows, `Q`/`E` rotate as `PageUp`/`PageDown`, middle-mouse drags as the right button, and wheel / trackpad fractions integrate into zoom taps. The guest thread decides each key's meaning: letters stay letters while a `GZWin` edit box has focus. Focus loss, minimise, or hide releases every held key and the `M3` drag and clears the wheel fraction. The host adds a native menu bar, a `Cmd+,` Settings panel that applies live and persists to `sc3k_native_settings.ini`, and native Spaces fullscreen on `Cmd+Return` / `Alt+Return` / `F11`.
+- **Rationale:** The control scheme follows `UncleUncleRj/SC3K-ModernCamera` (GPL-3.0) but was reimplemented clean-room on the HLE input queue, without its code or injection. Only the guest can see edit-box focus, and key releases never arrive after the window loses focus.
+- **Consequences:** Host hotkeys never reach the guest. A live Settings change runs `sc3k_mods_apply_config` on thread 0, which re-sends glyphs (ADR-015) and rewrites the five `SIMSPR` `.rdata` scroll-step floats and the drag dead zone in place.
+
+## ADR-018: GNU GPLv3 (`GPL-3.0-or-later`) First-Party Licensing & Original Aotearoa Harbour `.icns` Bundle Icon
+- **Status:** Implemented
+- **Decision:** First-party Te Tāone 3000 code and the original bundle icon (`assets/TeTaone3000.icns`, built by `tools/make_icns.sh` with `sips` + `iconutil`) are licensed `GPL-3.0-or-later` ([`LICENSE`](../LICENSE)). Vendored `third_party/pcrecomp/` keeps its MIT license.
+- **Rationale:** GPLv3 keeps derived builds of the recompilation open and is compatible with the MIT runtime. An original icon avoids shipping any EA/Maxis artwork.
+- **Consequences:** `THIRD_PARTY.md` records the split. The icon is optional at build time (`CMakeLists.txt` uses it only if present).

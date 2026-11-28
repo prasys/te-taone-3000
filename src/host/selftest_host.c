@@ -10,6 +10,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <SDL3/SDL.h>
+
 #include "sc3k_config.h"
 #include "sc3k_metal.h"
 #include "sc3k_runtime.h"
@@ -31,6 +33,8 @@ typedef struct {
     int is_main;
 } sc3k_manifest_entry_t;
 int sc3k_host_load_manifest(const char *path, sc3k_manifest_entry_t *out, int max);
+int sc3k_host_cli_to_config(int argc, char **argv, sc3k_config_t *cfg);
+int sc3k_host_hotkey(uint32_t scancode, uint32_t mod);
 
 static int g_pass, g_fail;
 #define CHECK(cond, ...)                                                                                               \
@@ -54,6 +58,20 @@ void sc3k_input_handle_sdl_event(const void *ev) {
 }
 void sc3k_metal_set_drawable_size(sc3k_metal_presenter_t *p, int w, int h) {
     (void)p, (void)w, (void)h;
+}
+static int g_resizes, g_viewport_queries;
+void sc3k_ddraw_bridge_notify_resize(void) {
+    g_resizes++;
+}
+void sc3k_metal_set_scale_mode(sc3k_metal_presenter_t *p, sc3k_scale_mode_t m) {
+    (void)p, (void)m;
+}
+void sc3k_metal_set_sharpness(sc3k_metal_presenter_t *p, float s) {
+    (void)p, (void)s;
+}
+void sc3k_metal_get_viewport(sc3k_metal_presenter_t *p, int *vx, int *vy, int *vw, int *vh) {
+    g_viewport_queries += p == NULL;
+    *vx = *vy = *vw = *vh = 0;
 }
 
 /* ---- the guest image: VC6 EH tables in module 0, SEH handlers in module 7 ---- */
@@ -428,6 +446,65 @@ static void test_host_services(const char *dir) {
     sc3k_host_set_default_cursor();
 }
 
+static int cli(sc3k_config_t *cfg, const char *a0, const char *a1, const char *a2) {
+    char *argv[4] = {(char *)"TeTaone3000", (char *)a0, (char *)a1, (char *)a2};
+    int argc = 1 + (a0 != NULL) + (a1 != NULL) + (a2 != NULL);
+    return sc3k_host_cli_to_config(argc, argv, cfg);
+}
+
+static void test_cli(void) {
+    sc3k_config_t cfg;
+    sc3k_config_defaults(&cfg);
+    CHECK(cli(&cfg, "--fullscreen", "--sharpness", "0.8") == 1 && cfg.fullscreen == 1 && cfg.sharpness > 0.79f &&
+              cfg.sharpness < 0.81f,
+          "--fullscreen --sharpness 0.8");
+    CHECK(cli(&cfg, "--fullscreen", "--windowed", NULL) == 1 && cfg.fullscreen == 0, "last of --fullscreen/--windowed");
+    CHECK(cli(&cfg, "--map-size", "1000", NULL) == 1 && cfg.big_city_size == 1024 && cfg.big_city_enabled,
+          "--map-size snaps to 1024 (%d)", cfg.big_city_size);
+    CHECK(cli(&cfg, "--map-size", "256", NULL) == 1 && cfg.big_city_size == 256 && !cfg.big_city_enabled,
+          "--map-size 256 is the stock map");
+    CHECK(cli(&cfg, "--no-modern-camera", "--no-gpu-glyphs", "--no-gpu-thread") == 1 && !cfg.modern_camera &&
+              !cfg.gpu_glyphs && !cfg.gpu_thread,
+          "--no-modern-camera --no-gpu-glyphs --no-gpu-thread");
+    CHECK(cli(&cfg, "--modern-camera", NULL, NULL) == 1 && cfg.modern_camera, "--modern-camera");
+    CHECK(cli(&cfg, "--scale-mode", "integer", NULL) == 1 && cfg.scale_mode == SC3K_SCALE_INTEGER, "--scale-mode");
+    sc3k_config_t before = cfg;
+    CHECK(cli(&cfg, "--sharpness", "1.5", NULL) == -1 && cfg.sharpness == before.sharpness, "--sharpness > 1");
+    CHECK(cli(&cfg, "--sharpness", "nan", NULL) == -1, "--sharpness nan");
+    CHECK(cli(&cfg, "--map-size", "9000", NULL) == -1 && cli(&cfg, "--map-size", "5x", NULL) == -1, "bad --map-size");
+    CHECK(cli(&cfg, "--fps-cap", "-1", NULL) == -1, "bad --fps-cap");
+    CHECK(cli(&cfg, "--bogus", NULL, NULL) == -1 && cli(&cfg, "--help", NULL, NULL) == 0, "unknown option / --help");
+}
+
+static void test_fullscreen_and_hotkeys(void) {
+    sc3k_config_t *cfg = sc3k_config_global();
+    sc3k_config_defaults(cfg);
+    int r0 = g_resizes;
+    sc3k_host_set_fullscreen(5);
+    CHECK(sc3k_host_is_fullscreen() == 1 && cfg->fullscreen == 1, "set_fullscreen normalises to 1");
+    sc3k_host_toggle_fullscreen();
+    CHECK(sc3k_host_is_fullscreen() == 0 && cfg->fullscreen == 0, "toggle leaves fullscreen");
+    CHECK(g_resizes == r0 + 2, "each fullscreen change notifies the presenter (%d)", g_resizes - r0);
+    cfg->fullscreen = 1;
+    sc3k_host_apply_live_settings();
+    CHECK(sc3k_host_is_fullscreen() == 1, "apply_live_settings follows cfg->fullscreen");
+    cfg->fullscreen = 0;
+    sc3k_host_apply_live_settings();
+    CHECK(sc3k_host_is_fullscreen() == 0 && g_resizes == r0 + 4, "apply_live_settings resizes once per apply");
+    int vx = 1, vy = 1, vw = 1, vh = 1, dw = 1, dh = 1;
+    CHECK(sc3k_host_get_viewport(&vx, &vy, &vw, &vh, &dw, &dh) == 0 && !vw && !vh && !dw && !dh,
+          "viewport without a presenter is empty");
+    sc3k_host_open_settings();
+
+    CHECK(sc3k_host_hotkey(SDL_SCANCODE_RETURN, SDL_KMOD_LGUI) == 1, "Cmd+Return");
+    CHECK(sc3k_host_hotkey(SDL_SCANCODE_RETURN, SDL_KMOD_RALT) == 1, "Alt+Return");
+    CHECK(sc3k_host_hotkey(SDL_SCANCODE_F11, 0) == 1, "F11");
+    CHECK(sc3k_host_hotkey(SDL_SCANCODE_COMMA, SDL_KMOD_RGUI) == 2, "Cmd+,");
+    CHECK(sc3k_host_hotkey(SDL_SCANCODE_RETURN, 0) == 0 && sc3k_host_hotkey(SDL_SCANCODE_COMMA, SDL_KMOD_ALT) == 0 &&
+              sc3k_host_hotkey(SDL_SCANCODE_RETURN, SDL_KMOD_CTRL) == 0,
+          "plain Return / Alt+, / Ctrl+Return reach the guest");
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     hle_mem_init();
@@ -445,6 +522,8 @@ int main(int argc, char **argv) {
     mach_leave();
     test_manifest(dir);
     test_host_services(dir);
+    test_cli();
+    test_fullscreen_and_hotkeys();
     printf("selftest_host: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

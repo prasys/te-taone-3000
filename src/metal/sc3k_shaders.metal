@@ -63,7 +63,148 @@ vertex sc3k_vout sc3k_present_vs(uint vid [[vertex_id]]) {
     return o;
 }
 
-fragment float4 sc3k_present_fs(sc3k_vout in [[stage_in]], texture2d<float> tex [[texture(0)]],
-                                sampler smp [[sampler(0)]]) {
-    return float4(tex.sample(smp, in.uv).rgb, 1.0f);
+struct sc3k_present_params {
+    float2 src_size;
+    float2 dst_size;
+    float sharpness;
+    uint mode;
+};
+
+constant uint kModeNearest = 0u;
+constant uint kModeLinear = 1u;
+constant uint kModeMetalFX = 2u;
+constant uint kModeInteger = 4u;
+
+/* Sharp-bilinear: each source texel stays a flat block and only a band of about one destination pixel
+ * blends at texel edges, so integer scales come out pixel-exact and fractional scales do not shimmer. */
+static inline float2 sharp_uv(float2 uv, float2 src_size, float2 dst_size) {
+    float2 aa = min(0.5f * src_size / max(dst_size, float2(1.0f)), float2(0.5f));
+    float2 p = uv * src_size - 0.5f;
+    float2 fl = floor(p);
+    float2 k = clamp((p - fl - (0.5f - aa)) / max(2.0f * aa, float2(1e-4f)), 0.0f, 1.0f);
+    return (fl + 0.5f + k) / src_size;
+}
+
+static inline float3 sharp_sample(texture2d<float> tex, sampler lin, float2 uv, constant sc3k_present_params &p) {
+    return tex.sample(lin, sharp_uv(uv, p.src_size, p.dst_size)).rgb;
+}
+
+/* 5-tap contrast-adaptive sharpening; clamping to the neighbourhood min/max makes halos impossible. */
+static inline float3 cas(texture2d<float> tex, sampler lin, float2 uv, constant sc3k_present_params &p) {
+    float2 d = 1.0f / max(p.dst_size, float2(1.0f));
+    float3 c = sharp_sample(tex, lin, uv, p);
+    float3 n = sharp_sample(tex, lin, uv + float2(0.0f, -d.y), p);
+    float3 s = sharp_sample(tex, lin, uv + float2(0.0f, d.y), p);
+    float3 e = sharp_sample(tex, lin, uv + float2(d.x, 0.0f), p);
+    float3 w = sharp_sample(tex, lin, uv + float2(-d.x, 0.0f), p);
+    float3 mn = min(c, min(min(n, s), min(e, w)));
+    float3 mx = max(c, max(max(n, s), max(e, w)));
+    float3 amp = sqrt(clamp(min(mn, 1.0f - mx) / max(mx, float3(1e-5f)), 0.0f, 1.0f));
+    float3 lobe = clamp(p.sharpness, 0.0f, 1.0f) * 0.45f * amp;
+    return clamp(c + lobe * (4.0f * c - (n + s + e + w)), mn, mx);
+}
+
+fragment float4 sc3k_present_fs(sc3k_vout in [[stage_in]], constant sc3k_present_params &p [[buffer(0)]],
+                                texture2d<float> tex [[texture(0)]], sampler nearest [[sampler(0)]],
+                                sampler lin [[sampler(1)]]) {
+    if (p.mode == kModeNearest || p.mode == kModeInteger) return float4(tex.sample(nearest, in.uv).rgb, 1.0f);
+    if (p.mode == kModeLinear || (p.mode == kModeMetalFX && p.sharpness <= 0.0f))
+        return float4(tex.sample(lin, in.uv).rgb, 1.0f);
+    if (p.sharpness <= 0.0f) return float4(sharp_sample(tex, lin, in.uv, p), 1.0f);
+    return float4(cas(tex, lin, in.uv, p), 1.0f);
+}
+
+/* Mirrors sc3k_gpu_glyph_t in sc3k_metal.h (28 bytes, 4-byte aligned). */
+struct sc3k_gpu_glyph_t {
+    ushort src_x, src_y, src_w, src_h;
+    ushort atlas_x, atlas_y, atlas_w, atlas_h;
+    uint font_id;
+    uint fg_rgba;
+    uchar is_aa;
+    uchar key_idx;
+    ushort flags;
+};
+
+struct sc3k_glyph_params {
+    float2 dst_size;
+    float2 view_origin;
+    float2 view_size;
+    float2 src_size;
+    float sharpness;
+};
+
+struct sc3k_glyph_vout {
+    float4 pos [[position]];
+    float2 texel;
+    float4 fg [[flat]];
+    float2 tex_per_px [[flat]];
+    uint4 bounds [[flat]];
+    uint is_aa [[flat]];
+    uint key_idx [[flat]];
+};
+
+vertex sc3k_glyph_vout sc3k_glyph_vs(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                     const device sc3k_gpu_glyph_t *glyphs [[buffer(0)]],
+                                     constant sc3k_glyph_params &p [[buffer(1)]]) {
+    const float2 corners[6] = {float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 0), float2(1, 1), float2(0, 1)};
+    sc3k_gpu_glyph_t g = glyphs[iid];
+    float2 c = corners[vid % 6u];
+    float2 guest = float2(g.src_x, g.src_y) + c * float2(g.src_w, g.src_h);
+    float2 px = p.view_origin + guest / max(p.src_size, float2(1.0f)) * p.view_size;
+    float2 ndc = px / max(p.dst_size, float2(1.0f)) * 2.0f - 1.0f;
+    float2 dst_wh = float2(g.src_w, g.src_h) / max(p.src_size, float2(1.0f)) * p.view_size;
+    sc3k_glyph_vout o;
+    o.pos = float4(ndc.x, -ndc.y, 0.0f, 1.0f);
+    o.texel = float2(g.atlas_x, g.atlas_y) + c * float2(g.atlas_w, g.atlas_h);
+    o.fg = float4(float(g.fg_rgba & 255u), float((g.fg_rgba >> 8) & 255u), float((g.fg_rgba >> 16) & 255u),
+                  float(g.fg_rgba >> 24)) /
+           255.0f;
+    o.tex_per_px = float2(g.atlas_w, g.atlas_h) / max(dst_wh, float2(1e-3f));
+    o.bounds = uint4(g.atlas_x, g.atlas_y, uint(g.atlas_x) + max(uint(g.atlas_w), 1u) - 1u,
+                     uint(g.atlas_y) + max(uint(g.atlas_h), 1u) - 1u);
+    o.is_aa = g.is_aa;
+    o.key_idx = g.key_idx;
+    return o;
+}
+
+/* AA sheets store coverage as palette ramp indices 1 (solid) .. 17 (clear); the key index is always clear. */
+static inline float glyph_cov(texture2d<uint> sheet, int ix, int iy, uint4 bounds, uint key_idx, uint is_aa) {
+    uint2 xy = uint2(clamp(ix, int(bounds.x), int(bounds.z)), clamp(iy, int(bounds.y), int(bounds.w)));
+    uint idx = sheet.read(xy).r;
+    if (idx == key_idx) return 0.0f;
+    if (is_aa == 0u) return 1.0f;
+    return clamp(1.0f - float(idx - 1u) / 16.0f, 0.0f, 1.0f);
+}
+
+static inline float4 catmull_rom(float t) {
+    float t2 = t * t, t3 = t2 * t;
+    return float4(-0.5f * t3 + t2 - 0.5f * t, 1.5f * t3 - 2.5f * t2 + 1.0f, -1.5f * t3 + 2.0f * t2 + 0.5f * t,
+                  0.5f * t3 - 0.5f * t2);
+}
+
+fragment float4 sc3k_glyph_fs(sc3k_glyph_vout in [[stage_in]], texture2d<uint> sheet [[texture(0)]],
+                              constant sc3k_glyph_params &p [[buffer(1)]]) {
+    float2 q = in.texel - 0.5f;
+    float2 fl = floor(q);
+    int ix = int(fl.x), iy = int(fl.y);
+    float cov = 0.0f;
+    if (in.is_aa != 0u) {
+        float4 wx = catmull_rom(q.x - fl.x), wy = catmull_rom(q.y - fl.y);
+        for (int j = 0; j < 4; j++) {
+            float row = 0.0f;
+            for (int i = 0; i < 4; i++)
+                row += wx[i] * glyph_cov(sheet, ix + i - 1, iy + j - 1, in.bounds, in.key_idx, in.is_aa);
+            cov += wy[j] * row;
+        }
+        cov = clamp(0.5f + (cov - 0.5f) * (1.2f + clamp(p.sharpness, 0.0f, 1.0f) * 1.8f), 0.0f, 1.0f);
+    } else {
+        float2 aa = min(0.5f * in.tex_per_px, float2(0.5f));
+        float2 k = clamp((q - fl - (0.5f - aa)) / max(2.0f * aa, float2(1e-4f)), 0.0f, 1.0f);
+        float c00 = glyph_cov(sheet, ix, iy, in.bounds, in.key_idx, 0u);
+        float c10 = glyph_cov(sheet, ix + 1, iy, in.bounds, in.key_idx, 0u);
+        float c01 = glyph_cov(sheet, ix, iy + 1, in.bounds, in.key_idx, 0u);
+        float c11 = glyph_cov(sheet, ix + 1, iy + 1, in.bounds, in.key_idx, 0u);
+        cov = mix(mix(c00, c10, k.x), mix(c01, c11, k.x), k.y);
+    }
+    return float4(in.fg.rgb, in.fg.a * cov);
 }

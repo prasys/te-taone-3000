@@ -16,6 +16,8 @@ into work/lifted/ (gitignored, never committed):
   lift_report.json        per-module entries/stubs/catches/setjmp pads, .text coverage by
                           lifted instructions, UNIMPLEMENTED histogram and owners
 
+Then tools/sc3k_hooks.py rewrites the hooked instructions of the fresh shards (fail-closed).
+
 Exits non-zero if any module has a lift error, or any game module (everything
 but MSVCRT.DLL) has an UNIMPLEMENTED instruction.
 """
@@ -34,6 +36,7 @@ for d in ('pe', 'disasm', 'lift'):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from run_catalog import CRT, DENSE, HLE, MAIN, lifted_order, load_list, text_range  # noqa: E402
+from sc3k_hooks import HookError, apply_hooks  # noqa: E402
 
 GUEST_DIR = 'C:\\SC3K\\Apps\\'
 SHARD = re.compile(r'recomp_\d{4}\.c')
@@ -196,6 +199,11 @@ def main():
                      rep['lifted_coverage_pct'], rep['errors'], rep['unimplemented'] or '-', rep['wall_s']),
                   flush=True)
     mods = {n: mods[n] for n in order}
+    try:
+        apply_hooks(a.out)
+    except HookError as e:
+        print('[hooks] FAILED: %s' % e, file=sys.stderr)
+        return 1
 
     entries, shards = [], []
     rx = re.compile(r'^void sub_([0-9A-F]{8})\(void\) \{', re.M)

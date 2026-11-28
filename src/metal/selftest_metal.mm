@@ -225,6 +225,164 @@ static void test_scaling(void) {
     sc3k_metal_destroy(p);
 }
 
+static int red_of(const Image &img, int x, int y) {
+    return img.rgba.empty() || x >= img.w || y >= img.h ? -1 : img.at(x, y)[0];
+}
+
+static void test_sharp_and_integer(void) {
+    sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_SHARP);
+    const uint16_t c565[8] = {0xF800, 0x07E0, 0x001F, 0xFFFF, 0xF81F, 0x0000, 0x07FF, 0xFFE0};
+    sc3k_metal_set_drawable_size(p, 8, 4);
+    sc3k_metal_set_sharpness(p, 0.0f);
+    sc3k_metal_upload_and_present(p, c565, 4, 2, 8, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    check_ref(readback(p), 2, "sharp-bilinear at 2x is pixel-exact");
+    sc3k_metal_set_sharpness(p, 1.0f);
+    sc3k_metal_upload_and_present(p, c565, 4, 2, 8, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    check_ref(readback(p), 2, "CAS at full strength cannot ring past the neighbourhood");
+
+    const uint16_t bw[2] = {0x0000, 0xFFFF};
+    sc3k_metal_set_drawable_size(p, 5, 10);
+    for (float sh : {0.0f, 1.0f}) {
+        sc3k_metal_set_sharpness(p, sh);
+        sc3k_metal_upload_and_present(p, bw, 2, 1, 4, SC3K_FMT_RGB565, 2, 0, 0, 0, 0);
+        Image img = readback(p);
+        int mid = red_of(img, 2, 4);
+        CHECK(px_is(img, 0, 4, 0, 0, 0) && px_is(img, 1, 4, 0, 0, 0) && px_is(img, 3, 4, 255, 255, 255) &&
+                  px_is(img, 4, 4, 255, 255, 255) && mid > 64 && mid < 192,
+              "2.5x sharp (sharpness %.0f) blends only the one boundary column (mid %d)", sh, mid);
+    }
+    int vx, vy, vw, vh;
+    sc3k_metal_get_viewport(p, &vx, &vy, &vw, &vh);
+    CHECK(vx == 0 && vy == 3 && vw == 5 && vh == 3, "aspect viewport %d,%d %dx%d", vx, vy, vw, vh);
+
+    sc3k_metal_set_scale_mode(p, SC3K_SCALE_INTEGER);
+    sc3k_metal_set_drawable_size(p, 11, 7);
+    sc3k_metal_upload_and_present(p, c565, 4, 2, 8, SC3K_FMT_RGB565, 3, 0, 0, 0, 0);
+    sc3k_metal_get_viewport(p, &vx, &vy, &vw, &vh);
+    CHECK(vx == 1 && vy == 1 && vw == 8 && vh == 4, "integer viewport %d,%d %dx%d", vx, vy, vw, vh);
+    Image img = readback(p);
+    CHECK(block_is(img, 1, 1, 2, 2, 255, 0, 0) && block_is(img, 7, 3, 2, 2, 255, 255, 0) &&
+              block_is(img, 0, 0, 11, 1, 0, 0, 0) && block_is(img, 9, 0, 2, 7, 0, 0, 0),
+          "integer 2x picture centred with black borders");
+    sc3k_metal_set_drawable_size(p, 2, 2);
+    sc3k_metal_get_viewport(p, &vx, &vy, &vw, &vh);
+    CHECK(vw == 2 && vh == 1, "integer falls back to aspect fit below 1x (%dx%d)", vw, vh);
+    sc3k_metal_set_scale_mode(p, (sc3k_scale_mode_t)42);
+    sc3k_metal_set_drawable_size(p, 11, 7);
+    sc3k_metal_get_viewport(p, &vx, &vy, &vw, &vh);
+    CHECK(vw == 8, "invalid scale mode ignored");
+    sc3k_metal_get_viewport(nullptr, &vx, &vy, &vw, &vh);
+    CHECK(vx == 0 && vy == 0 && vw == 0 && vh == 0, "null presenter viewport is empty");
+    sc3k_metal_destroy(p);
+}
+
+/* Every frame lands in a different ring slot with only its own dirty rows; the result must still be whole. */
+static void test_ring_dirty(void) {
+    sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_NEAREST);
+    std::vector<uint16_t> px(16 * 8, 0x0000);
+    CHECK(sc3k_metal_upload_and_present(p, px.data(), 16, 8, 32, SC3K_FMT_RGB565, 1, 0, 0, 0, 0) == 0, "ring base");
+    const uint16_t colors[3] = {0xF800, 0x07E0, 0x001F};
+    for (int y = 0; y < 8; y++) {
+        std::fill(px.begin() + y * 16, px.begin() + (y + 1) * 16, colors[y % 3]);
+        sc3k_metal_upload_and_present(p, px.data(), 16, 8, 32, SC3K_FMT_RGB565, (uint32_t)(2 + y), 0, y, 16, 1);
+    }
+    Image img = readback(p);
+    bool ok = !img.rgba.empty();
+    for (int y = 0; ok && y < 8; y++)
+        ok = block_is(img, 0, y, 16, 1, y % 3 == 0 ? 255 : 0, y % 3 == 1 ? 255 : 0, y % 3 == 2 ? 255 : 0);
+    CHECK(ok, "8 single-row frames across 3 ring slots accumulate every row");
+    sc3k_metal_destroy(p);
+
+    p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_NEAREST);
+    uint32_t pal[256] = {};
+    pal[1] = 0xFF0000, pal[2] = 0x00FF00;
+    sc3k_metal_set_palette(p, pal);
+    std::vector<uint8_t> idx(8 * 4, 1);
+    sc3k_metal_upload_and_present(p, idx.data(), 8, 4, 8, SC3K_FMT_INDEX8, 1, 0, 0, 0, 0);
+    for (int y = 0; y < 4; y++) {
+        idx[(size_t)y * 8 + (size_t)y] = 2;
+        sc3k_metal_upload_and_present(p, idx.data(), 8, 4, 8, SC3K_FMT_INDEX8, (uint32_t)(2 + y), 0, y, 8, 1);
+    }
+    pal[2] = 0x0000FF;
+    sc3k_metal_set_palette(p, pal);
+    sc3k_metal_upload_and_present(p, idx.data(), 8, 4, 8, SC3K_FMT_INDEX8, 5, 0, 0, 0, 0);
+    img = readback(p);
+    CHECK(px_is(img, 0, 0, 0, 0, 255) && px_is(img, 3, 3, 0, 0, 255) && px_is(img, 1, 0, 255, 0, 0) &&
+              px_is(img, 7, 3, 255, 0, 0),
+          "palette change after partial ring frames re-decodes the whole surface");
+    sc3k_metal_destroy(p);
+}
+
+static int count_red(const Image &img, int x0, int y0, int w, int h, int min_r) {
+    int n = 0;
+    for (int y = y0; y < y0 + h; y++)
+        for (int x = x0; x < x0 + w; x++) {
+            const uint8_t *c = img.at(x, y);
+            n += c[0] >= min_r && c[1] < 16 && c[2] < 16;
+        }
+    return n;
+}
+
+static void test_glyphs(void) {
+    sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_NEAREST);
+    sc3k_metal_set_drawable_size(p, 16, 16);
+    std::vector<uint16_t> black(8 * 8, 0);
+    uint8_t sheet[4 * 6] = {};
+    sheet[0] = sheet[1] = 1;
+    CHECK(sc3k_metal_register_font_sheet(p, 7, sheet, 4, 4, 6, 0, 0) == 0, "register 1-bit sheet");
+    CHECK(sc3k_metal_register_font_sheet(p, 8, nullptr, 4, 4, 4, 0, 0) == -1, "null sheet");
+    CHECK(sc3k_metal_register_font_sheet(p, 8, sheet, 4, 4, 3, 0, 0) == -1, "short sheet pitch");
+    CHECK(sc3k_metal_register_font_sheet(p, 8, sheet, 0, 4, 4, 0, 0) == -1, "empty sheet");
+    sc3k_gpu_glyph_t g = {};
+    g.src_x = 2, g.src_y = 2, g.src_w = 2, g.src_h = 2, g.atlas_w = 2, g.atlas_h = 2;
+    g.font_id = 7, g.fg_rgba = 0xFF0000FFu;
+    sc3k_metal_set_glyph_overlay(p, &g, 1);
+    sc3k_metal_upload_and_present(p, black.data(), 8, 8, 16, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    Image img = readback(p);
+    CHECK(block_is(img, 4, 4, 4, 2, 255, 0, 0), "1-bit glyph row drawn at 2x in drawable pixels");
+    CHECK(block_is(img, 4, 6, 4, 2, 0, 0, 0) && block_is(img, 0, 0, 16, 4, 0, 0, 0), "key index is transparent");
+
+    g.fg_rgba = 0x800000FFu;
+    sc3k_metal_set_glyph_overlay(p, &g, 1);
+    sc3k_metal_upload_and_present(p, black.data(), 8, 8, 16, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    int r = red_of(readback(p), 5, 4);
+    CHECK(r > 120 && r < 136, "fg alpha blends over the frame (%d)", r);
+
+    uint8_t aa[8 * 8];
+    memset(aa, 17, sizeof aa);
+    for (int y = 1; y < 7; y++)
+        memset(aa + y * 8 + 1, 1, 6);
+    aa[0] = 0;
+    CHECK(sc3k_metal_register_font_sheet(p, 9, aa, 8, 8, 8, 0, 1) == 0, "register AA sheet");
+    sc3k_gpu_glyph_t two[2] = {g, g};
+    two[0].fg_rgba = 0xFF0000FFu;
+    two[1] = two[0];
+    two[1].font_id = 9, two[1].src_x = 0, two[1].src_y = 0, two[1].src_w = 4, two[1].src_h = 4;
+    two[1].atlas_w = 8, two[1].atlas_h = 8, two[1].is_aa = 1;
+    sc3k_metal_set_glyph_overlay(p, two, 2);
+    sc3k_metal_upload_and_present(p, black.data(), 8, 8, 16, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    img = readback(p);
+    CHECK(count_red(img, 2, 2, 4, 4, 250) == 16, "AA glyph interior is solid after Catmull-Rom + contrast");
+    CHECK(red_of(img, 0, 0) < 8 && red_of(img, 7, 0) < 8, "AA ramp index 17 and the key stay clear");
+    CHECK(block_is(img, 4, 4, 4, 2, 255, 0, 0), "second font batch drawn in the same pass");
+
+    two[1].font_id = 99;
+    sc3k_metal_set_glyph_overlay(p, two, 2);
+    sc3k_metal_upload_and_present(p, black.data(), 8, 8, 16, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    img = readback(p);
+    CHECK(count_red(img, 0, 0, 4, 4, 1) == 0 && block_is(img, 4, 4, 4, 2, 255, 0, 0), "unknown font id skipped");
+    sc3k_metal_set_glyph_overlay(p, nullptr, 5);
+    sc3k_metal_upload_and_present(p, black.data(), 8, 8, 16, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    CHECK(block_is(readback(p), 0, 0, 16, 16, 0, 0, 0), "clearing the overlay removes every glyph");
+
+    int ok = 0;
+    for (uint32_t id = 100; id < 120; id++)
+        ok += sc3k_metal_register_font_sheet(p, id, sheet, 4, 4, 6, 0, 0) == 0;
+    CHECK(ok == 14, "16 sheet slots in total (%d of 20 new ids fit beside 2)", ok);
+    CHECK(sc3k_metal_register_font_sheet(p, 7, sheet, 4, 4, 6, 0, 0) == 0, "re-registering a known id replaces it");
+    sc3k_metal_destroy(p);
+}
+
 static void test_ppm(const std::string &dir) {
     sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_NEAREST);
     const uint16_t c565[8] = {0xF800, 0x07E0, 0x001F, 0xFFFF, 0xF81F, 0x0000, 0x07FF, 0xFFE0};
@@ -324,6 +482,86 @@ static void test_bridge(const std::string &dir) {
     sc3k_metal_destroy(p);
 }
 
+static bool wait_frames(uint64_t n) {
+    for (int i = 0; i < 3000; i++) {
+        sc3k_perf_stats_t st;
+        sc3k_perf_get_stats(&st);
+        if (st.frames >= n) return true;
+        usleep(1000);
+    }
+    return false;
+}
+
+static uint64_t frames_now(void) {
+    sc3k_perf_stats_t st;
+    sc3k_perf_get_stats(&st);
+    return st.frames;
+}
+
+static void test_gpu_thread(void) {
+    sc3k_config_t *cfg = sc3k_config_global();
+    cfg->fps_cap = 0;
+    cfg->dump_frames[0] = 0;
+    sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_NEAREST);
+    sc3k_metal_set_drawable_size(p, 16, 16);
+    sc3k_ddraw_bridge_set_presenter(p);
+    sc3k_ddraw_bridge_start_gpu_thread();
+    sc3k_ddraw_bridge_start_gpu_thread();
+    uint64_t n = frames_now();
+    CHECK(wait_frames(n + 1), "GPU thread re-presents the last frame for a new presenter");
+    CHECK(sc3k_ddraw_bridge_tick() == 0, "tick is a no-op while the GPU thread presents");
+
+    std::vector<uint16_t> c16(8 * 8, 0x07E0);
+    g_dd.w = 8, g_dd.h = 8, g_dd.bpp = 16, g_dd.pitch = 16;
+    g_dd.px.assign((const uint8_t *)c16.data(), (const uint8_t *)c16.data() + 128);
+    n = frames_now();
+    hle_dd_primary_hook();
+    CHECK(wait_frames(n + 1), "GPU thread presents a new primary");
+    Image img = readback(p);
+    CHECK(img.w == 16 && block_is(img, 0, 0, 16, 16, 0, 255, 0), "GPU-thread frame content");
+
+    for (int i = 0; i < 20; i++) {
+        uint16_t v = (uint16_t)(i & 1 ? 0x001F : 0xF800);
+        memcpy(&g_dd.px[(size_t)(i % 8) * 16], &v, 2);
+        hle_dd_primary_hook();
+    }
+    n = frames_now();
+    uint8_t sheet[4] = {1, 1, 1, 1};
+    sc3k_ddraw_bridge_register_font(3, sheet, 2, 2, 2, 0, 0);
+    sc3k_gpu_glyph_t g = {};
+    g.src_x = 4, g.src_y = 4, g.src_w = 2, g.src_h = 2, g.atlas_w = 2, g.atlas_h = 2, g.font_id = 3;
+    g.fg_rgba = 0xFFFFFFFFu;
+    sc3k_ddraw_bridge_set_glyphs(&g, 1);
+    CHECK(wait_frames(n + 1), "glyph change alone triggers a present");
+    usleep(20000);
+    img = readback(p);
+    bool rows = !img.rgba.empty();
+    for (int y = 0; rows && y < 8; y++) {
+        bool blue = ((y + 16 < 20 ? y + 16 : y + 8) & 1) != 0;
+        rows = px_is(img, 0, y * 2, blue ? 0 : 255, 0, blue ? 255 : 0) && px_is(img, 2, y * 2, 0, 255, 0);
+    }
+    CHECK(rows, "burst of 20 mailbox snapshots coalesces to the latest rows");
+    CHECK(block_is(img, 8, 8, 4, 4, 255, 255, 255), "bridge-registered font + glyphs drawn by the GPU thread");
+
+    n = frames_now();
+    sc3k_metal_set_drawable_size(p, 32, 32);
+    sc3k_ddraw_bridge_notify_resize();
+    CHECK(wait_frames(n + 1), "notify_resize re-presents");
+    img = readback(p);
+    CHECK(img.w == 32 && block_is(img, 16, 16, 8, 8, 255, 255, 255), "resized frame keeps the glyph overlay");
+
+    sc3k_ddraw_bridge_set_glyphs(nullptr, 0);
+    sc3k_ddraw_bridge_stop_gpu_thread();
+    sc3k_ddraw_bridge_stop_gpu_thread();
+    CHECK(sc3k_ddraw_bridge_tick() == 1, "after stop, tick presents synchronously again");
+    CHECK(block_is(readback(p), 16, 16, 8, 8, 0, 255, 0), "cleared glyphs gone");
+    sc3k_ddraw_bridge_register_font(4, nullptr, 2, 2, 2, 0, 0);
+    sc3k_ddraw_bridge_register_font(4, sheet, 2, 2, 1, 0, 0);
+    CHECK(sc3k_ddraw_bridge_tick() == 0, "invalid font registrations are ignored");
+    sc3k_ddraw_bridge_set_presenter(nullptr);
+    sc3k_metal_destroy(p);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         std::string dir = argc > 1 ? argv[1] : ".";
@@ -331,8 +569,12 @@ int main(int argc, char **argv) {
         test_formats();
         test_dirty_and_skip();
         test_scaling();
+        test_sharp_and_integer();
+        test_ring_dirty();
+        test_glyphs();
         test_ppm(dir);
         test_bridge(dir);
+        test_gpu_thread();
         printf("selftest_metal: %d passed, %d failed\n", g_pass, g_fail);
         return g_fail ? 1 : 0;
     }

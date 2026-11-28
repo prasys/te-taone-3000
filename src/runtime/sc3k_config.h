@@ -20,6 +20,8 @@ typedef enum {
     SC3K_SCALE_NEAREST = 0,
     SC3K_SCALE_LINEAR,
     SC3K_SCALE_METALFX,
+    SC3K_SCALE_SHARP,
+    SC3K_SCALE_INTEGER,
 } sc3k_scale_mode_t;
 
 typedef enum {
@@ -42,6 +44,24 @@ typedef struct {
     int permissive;
     int start_w;
     int start_h;
+    int fullscreen;
+    float sharpness;
+    int gpu_glyphs;
+    int gpu_thread;
+    int modern_camera;
+    float camera_scroll_speed;
+    int camera_drag_divisor;
+    float camera_drag_deadzone;
+    int camera_overscroll;
+    int camera_edge_slide;
+    int camera_arrows_keep;
+    int big_city_enabled;
+    int big_city_size;
+    int sim_run_while_scrolling;
+    int sim_clock_ms;
+    int sim_siren_fix;
+    int sim_lv_wrap_fix;
+    int sim_no_churn;
     char dump_frames[128];
     char dump_dir[256];
 } sc3k_config_t;
@@ -54,6 +74,7 @@ int sc3k_config_load(sc3k_config_t *cfg, const char *user_dir);
 int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir);
 void sc3k_config_apply_env(sc3k_config_t *cfg);
 sc3k_config_t *sc3k_config_global(void);
+int sc3k_config_snap_map_size(int size);
 
 const char *sc3k_config_preset_name(sc3k_preset_t p);
 int sc3k_config_parse_preset(const char *s);

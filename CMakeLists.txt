@@ -128,14 +128,21 @@ if(EXISTS "${SC3K_LIFTED_DIR}/lifted_sources.cmake")
 
     file(GLOB SC3K_RUNTIME_SRCS "${SC3K_SRC}/runtime/*.c")
     list(FILTER SC3K_RUNTIME_SRCS EXCLUDE REGEX "/(selftest_[^/]*|sc3k_config)\\.c$")
+    set(SC3K_APP_ICON "")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/TeTaone3000.icns")
+        set(SC3K_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/TeTaone3000.icns")
+    endif()
     add_executable(TeTaone3000 MACOSX_BUNDLE
         "${SC3K_SRC}/host/main_macos.c"
         "${SC3K_SRC}/host/guest_eh_posix.c"
+        "${SC3K_SRC}/host/sc3k_macos_ui.mm"
         ${SC3K_RUNTIME_SRCS}
-        ${SC3K_METALLIB})
+        ${SC3K_METALLIB}
+        ${SC3K_APP_ICON})
     target_include_directories(TeTaone3000 PRIVATE "${SC3K_SRC}/runtime" "${SC3K_SRC}/metal")
     target_compile_definitions(TeTaone3000 PRIVATE ${SC3K_RECOMP_DEFS})
-    target_compile_options(TeTaone3000 PRIVATE ${SC3K_WARN} -O2 -g -fwrapv -fno-strict-aliasing)
+    target_compile_options(TeTaone3000 PRIVATE ${SC3K_WARN} -O2 -g -fwrapv -fno-strict-aliasing
+                           $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(TeTaone3000 PRIVATE sc3k_lifted sc3k_metal sc3k_config win32hle_sc3k SDL3::SDL3 z m pthread
                           ${SC3K_FRAMEWORKS})
     target_link_options(TeTaone3000 PRIVATE
@@ -145,9 +152,13 @@ if(EXISTS "${SC3K_LIFTED_DIR}/lifted_sources.cmake")
     set_target_properties(TeTaone3000 PROPERTIES
         MACOSX_BUNDLE_BUNDLE_NAME "Te Taone 3000"
         MACOSX_BUNDLE_GUI_IDENTIFIER "nz.tetaone.sc3k"
-        MACOSX_BUNDLE_EXECUTABLE_NAME "TeTaone3000")
+        MACOSX_BUNDLE_EXECUTABLE_NAME "TeTaone3000"
+        MACOSX_BUNDLE_ICON_FILE "TeTaone3000.icns")
     if(SC3K_METALLIB)
         set_source_files_properties("${SC3K_METALLIB}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources GENERATED TRUE)
+    endif()
+    if(SC3K_APP_ICON)
+        set_source_files_properties("${SC3K_APP_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     endif()
     add_custom_command(TARGET TeTaone3000 POST_BUILD
         COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:TeTaone3000>"

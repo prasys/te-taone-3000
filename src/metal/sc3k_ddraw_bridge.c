@@ -11,22 +11,59 @@
 #include "sc3k_runtime.h"
 #include "win32hle.h"
 
-/* The guest thread snapshots the primary under the machine lock (in hle_dd_primary_hook); the
- * main thread only ever reads the snapshot, never live guest surfaces. */
+#define RING 3
+#define MAX_FONTS 16
+
+typedef struct {
+    uint8_t *px;
+    size_t cap;
+    int w, h, pitch, bpp;
+    sc3k_pixel_fmt_t fmt;
+    uint32_t seq;
+    uint32_t pal[256];
+} frame_t;
+
+typedef struct {
+    uint32_t id;
+    uint8_t *px;
+    int w, h;
+    uint8_t key;
+    int aa, sent;
+} font_t;
+
+/* Mailbox triple buffer: the guest thread diffs the live primary into `staging` under the machine lock (in
+ * hle_dd_primary_hook), copies it to slot[wr] and swaps wr with rd_ready; the presenting thread swaps rd_ready
+ * with rd and presents slot[rd] without holding mx, so neither side ever waits on the other's frame. */
 static struct {
     pthread_mutex_t mx;
+    pthread_cond_t cv, idle_cv;
     sc3k_metal_presenter_t *pres;
     uint8_t *staging;
     size_t cap;
     int w, h, pitch, bpp;
     sc3k_pixel_fmt_t fmt;
     uint32_t pal[256];
-    int pal_dirty;
+    frame_t slot[RING];
+    int wr, ready, rd, fresh, has_rd;
+    int pal_dirty, repaint, busy;
     uint32_t seq, shown_seq;
     int dirty_y0, dirty_y1, full;
     uint64_t next_ns, last_shown_ns, frames;
     double snap_ms;
-} g_br = {.mx = PTHREAD_MUTEX_INITIALIZER, .dirty_y0 = -1};
+    sc3k_gpu_glyph_t glyphs[SC3K_MAX_GPU_GLYPHS];
+    int nglyphs;
+    uint32_t glyph_gen, shown_glyph_gen;
+    font_t fonts[MAX_FONTS];
+    int nfonts, fonts_pending;
+    pthread_t gpu;
+    int gpu_running, gpu_stop;
+} g_br = {.mx = PTHREAD_MUTEX_INITIALIZER,
+          .cv = PTHREAD_COND_INITIALIZER,
+          .idle_cv = PTHREAD_COND_INITIALIZER,
+          .wr = 0,
+          .ready = 1,
+          .rd = 2,
+          .dirty_y0 = -1};
 
 static struct {
     pthread_mutex_t mx;
@@ -80,6 +117,26 @@ static void pace(void) {
     g_br.next_ns = g_br.next_ns && now - g_br.next_ns < interval ? g_br.next_ns + interval : now + interval;
 }
 
+static int pending_work(void) {
+    return g_br.fresh || g_br.repaint || g_br.glyph_gen != g_br.shown_glyph_gen || g_br.fonts_pending;
+}
+
+/* Called with mx held once staging holds a new frame or palette. */
+static void publish(size_t need) {
+    frame_t *f = &g_br.slot[g_br.wr];
+    if (f->cap < need) {
+        uint8_t *n = realloc(f->px, need);
+        if (!n) return;
+        f->px = n, f->cap = need;
+    }
+    memcpy(f->px, g_br.staging, need);
+    f->w = g_br.w, f->h = g_br.h, f->pitch = g_br.pitch, f->bpp = g_br.bpp, f->fmt = g_br.fmt, f->seq = g_br.seq;
+    memcpy(f->pal, g_br.pal, sizeof f->pal);
+    int t = g_br.wr;
+    g_br.wr = g_br.ready, g_br.ready = t, g_br.fresh = 1;
+    pthread_cond_signal(&g_br.cv);
+}
+
 static void snapshot(void) {
     const uint8_t *px;
     const uint32_t *pe;
@@ -123,6 +180,7 @@ static void snapshot(void) {
         }
         if (memcmp(pal, g_br.pal, sizeof pal) != 0) memcpy(g_br.pal, pal, sizeof pal), g_br.pal_dirty = 1;
     }
+    if (y0 >= 0 || g_br.full || g_br.pal_dirty) publish(need);
     g_br.snap_ms += (double)(now_ns() - t0) / 1e6;
 out:
     pthread_mutex_unlock(&g_br.mx);
@@ -137,11 +195,22 @@ void sc3k_ddraw_bridge_register(void) {
     hle_dd_primary_hook = primary_changed;
 }
 
+static void wait_not_busy(void) {
+    while (g_br.busy)
+        pthread_cond_wait(&g_br.idle_cv, &g_br.mx);
+}
+
 void sc3k_ddraw_bridge_set_presenter(sc3k_metal_presenter_t *p) {
     pthread_mutex_lock(&g_br.mx);
+    wait_not_busy();
     g_br.pres = p;
     g_br.full = 1;
-    g_br.shown_seq = g_br.seq - 1;
+    g_br.repaint = g_br.has_rd || g_br.fresh;
+    g_br.shown_glyph_gen = g_br.glyph_gen - 1;
+    for (int i = 0; i < g_br.nfonts; i++)
+        g_br.fonts[i].sent = 0;
+    g_br.fonts_pending = g_br.nfonts > 0;
+    pthread_cond_signal(&g_br.cv);
     pthread_mutex_unlock(&g_br.mx);
 }
 
@@ -155,32 +224,155 @@ static void dump_frame(sc3k_metal_presenter_t *p, uint64_t idx) {
     if (sc3k_metal_dump_ppm(p, path) != 0) fprintf(stderr, "[ddraw] dump %s failed\n", path);
 }
 
-int sc3k_ddraw_bridge_tick(void) {
-    pthread_mutex_lock(&g_br.mx);
-    sc3k_metal_presenter_t *p = g_br.pres;
-    if (!p || !g_br.staging || (g_br.seq == g_br.shown_seq && !g_br.pal_dirty)) {
-        pthread_mutex_unlock(&g_br.mx);
-        return p ? 0 : -1;
+/* Font sheets are few and registered once each, so uploading them under mx costs the guest nothing measurable. */
+static void flush_fonts(sc3k_metal_presenter_t *p) {
+    for (int i = 0; i < g_br.nfonts; i++) {
+        font_t *f = &g_br.fonts[i];
+        if (f->sent) continue;
+        if (sc3k_metal_register_font_sheet(p, f->id, f->px, f->w, f->h, f->w, f->key, f->aa) != 0)
+            fprintf(stderr, "[ddraw] font sheet %u (%dx%d) rejected\n", f->id, f->w, f->h);
+        f->sent = 1;
     }
-    if (g_br.pal_dirty) sc3k_metal_set_palette(p, g_br.pal);
-    int partial = !g_br.full && g_br.dirty_y0 >= 0 && (g_br.dirty_y0 > 0 || g_br.dirty_y1 < g_br.h);
+    g_br.fonts_pending = 0;
+}
+
+/* One presentation step, shared by the GPU thread and the synchronous tick. Enter and leave with mx held. */
+static int present_once(void) {
+    sc3k_metal_presenter_t *p = g_br.pres;
+    if (!p) return -1;
+    if (g_br.fonts_pending) flush_fonts(p);
+    if (g_br.glyph_gen != g_br.shown_glyph_gen) {
+        sc3k_metal_set_glyph_overlay(p, g_br.glyphs, g_br.nglyphs);
+        g_br.shown_glyph_gen = g_br.glyph_gen;
+        g_br.repaint = 1;
+    }
+    if (g_br.fresh) {
+        int t = g_br.rd;
+        g_br.rd = g_br.ready, g_br.ready = t, g_br.fresh = 0, g_br.has_rd = 1;
+    } else if (!g_br.repaint || !g_br.has_rd) {
+        g_br.repaint = 0;
+        return 0;
+    }
+    const frame_t *f = &g_br.slot[g_br.rd];
+    int partial = !g_br.full && g_br.dirty_y0 >= 0 && (g_br.dirty_y0 > 0 || g_br.dirty_y1 < f->h);
     int dy = partial ? g_br.dirty_y0 : 0, dh = partial ? g_br.dirty_y1 - g_br.dirty_y0 : 0;
-    int dirty = g_br.seq == g_br.shown_seq ? -1 : partial;
+    int dirty = f->seq == g_br.shown_seq ? -1 : partial;
+    double upload_ms = g_br.snap_ms;
+    g_br.shown_seq = f->seq;
+    g_br.pal_dirty = 0, g_br.full = 0, g_br.dirty_y0 = -1, g_br.dirty_y1 = -1, g_br.snap_ms = 0.0, g_br.repaint = 0;
+    g_br.busy = 1;
+    pthread_mutex_unlock(&g_br.mx);
+
+    if (f->fmt == SC3K_FMT_INDEX8) sc3k_metal_set_palette(p, f->pal);
     uint64_t t0 = now_ns();
-    int rc = sc3k_metal_upload_and_present(p, g_br.staging, g_br.w, g_br.h, g_br.pitch, g_br.fmt, g_br.seq, 0, dy,
-                                           partial ? g_br.w : 0, dh);
+    int rc =
+        sc3k_metal_upload_and_present(p, f->px, f->w, f->h, f->pitch, f->fmt, f->seq, 0, dy, partial ? f->w : 0, dh);
     uint64_t t1 = now_ns();
-    int w = g_br.w, h = g_br.h, bpp = g_br.bpp;
-    double upload_ms = g_br.snap_ms, frame_ms = g_br.last_shown_ns ? (double)(t1 - g_br.last_shown_ns) / 1e6 : 0.0;
-    g_br.shown_seq = g_br.seq;
-    g_br.pal_dirty = 0, g_br.full = 0, g_br.dirty_y0 = -1, g_br.dirty_y1 = -1, g_br.snap_ms = 0.0;
+
+    pthread_mutex_lock(&g_br.mx);
+    double frame_ms = g_br.last_shown_ns ? (double)(t1 - g_br.last_shown_ns) / 1e6 : 0.0;
     g_br.last_shown_ns = t1;
     uint64_t idx = g_br.frames++;
+    int w = f->w, h = f->h, bpp = f->bpp;
     pthread_mutex_unlock(&g_br.mx);
-    if (rc < 0) return -1;
-    sc3k_perf_record_frame(frame_ms, upload_ms, (double)(t1 - t0) / 1e6, w, h, bpp, dirty);
-    dump_frame(p, idx);
-    return 1;
+    if (rc >= 0) {
+        sc3k_perf_record_frame(frame_ms, upload_ms, (double)(t1 - t0) / 1e6, w, h, bpp, dirty);
+        dump_frame(p, idx);
+    }
+    pthread_mutex_lock(&g_br.mx);
+    g_br.busy = 0;
+    pthread_cond_broadcast(&g_br.idle_cv);
+    return rc < 0 ? -1 : 1;
+}
+
+int sc3k_ddraw_bridge_tick(void) {
+    pthread_mutex_lock(&g_br.mx);
+    int rc = g_br.gpu_running ? 0 : present_once();
+    pthread_mutex_unlock(&g_br.mx);
+    return rc;
+}
+
+static void *gpu_main(void *arg) {
+    (void)arg;
+    pthread_setname_np("sc3k-gpu");
+    pthread_mutex_lock(&g_br.mx);
+    while (!g_br.gpu_stop) {
+        if (!g_br.pres || !pending_work()) {
+            pthread_cond_wait(&g_br.cv, &g_br.mx);
+            continue;
+        }
+        present_once();
+    }
+    pthread_mutex_unlock(&g_br.mx);
+    return NULL;
+}
+
+void sc3k_ddraw_bridge_start_gpu_thread(void) {
+    pthread_mutex_lock(&g_br.mx);
+    if (!g_br.gpu_running) {
+        g_br.gpu_stop = 0;
+        g_br.gpu_running = pthread_create(&g_br.gpu, NULL, gpu_main, NULL) == 0;
+        if (!g_br.gpu_running) fprintf(stderr, "[ddraw] GPU thread failed to start; presenting from the main loop\n");
+    }
+    pthread_mutex_unlock(&g_br.mx);
+}
+
+void sc3k_ddraw_bridge_stop_gpu_thread(void) {
+    pthread_mutex_lock(&g_br.mx);
+    int running = g_br.gpu_running;
+    g_br.gpu_stop = 1;
+    pthread_cond_signal(&g_br.cv);
+    pthread_mutex_unlock(&g_br.mx);
+    if (!running) return;
+    pthread_join(g_br.gpu, NULL);
+    pthread_mutex_lock(&g_br.mx);
+    g_br.gpu_running = 0;
+    pthread_mutex_unlock(&g_br.mx);
+}
+
+void sc3k_ddraw_bridge_notify_resize(void) {
+    pthread_mutex_lock(&g_br.mx);
+    g_br.repaint = 1;
+    pthread_cond_signal(&g_br.cv);
+    pthread_mutex_unlock(&g_br.mx);
+}
+
+void sc3k_ddraw_bridge_register_font(uint32_t font_id, const uint8_t *px8, int w, int h, int pitch, uint8_t key_idx,
+                                     int is_aa) {
+    if (!px8 || w <= 0 || h <= 0 || w > 4096 || h > 4096 || pitch < w) return;
+    uint8_t *copy = malloc((size_t)w * (size_t)h);
+    if (!copy) return;
+    for (int y = 0; y < h; y++)
+        memcpy(copy + (size_t)y * (size_t)w, px8 + (size_t)y * (size_t)pitch, (size_t)w);
+    pthread_mutex_lock(&g_br.mx);
+    int i = 0;
+    while (i < g_br.nfonts && g_br.fonts[i].id != font_id)
+        i++;
+    if (i == MAX_FONTS) {
+        pthread_mutex_unlock(&g_br.mx);
+        free(copy);
+        fprintf(stderr, "[ddraw] font sheet %u dropped: %d sheets already registered\n", font_id, MAX_FONTS);
+        return;
+    }
+    if (i == g_br.nfonts) g_br.nfonts++;
+    free(g_br.fonts[i].px);
+    g_br.fonts[i] = (font_t){font_id, copy, w, h, key_idx, is_aa != 0, 0};
+    g_br.fonts_pending = 1;
+    pthread_cond_signal(&g_br.cv);
+    pthread_mutex_unlock(&g_br.mx);
+}
+
+void sc3k_ddraw_bridge_set_glyphs(const sc3k_gpu_glyph_t *glyphs, int count) {
+    if (!glyphs || count < 0) count = 0;
+    if (count > SC3K_MAX_GPU_GLYPHS) count = SC3K_MAX_GPU_GLYPHS;
+    pthread_mutex_lock(&g_br.mx);
+    if (count != g_br.nglyphs || (count && memcmp(g_br.glyphs, glyphs, (size_t)count * sizeof *glyphs) != 0)) {
+        if (count) memcpy(g_br.glyphs, glyphs, (size_t)count * sizeof *glyphs);
+        g_br.nglyphs = count;
+        g_br.glyph_gen++;
+        pthread_cond_signal(&g_br.cv);
+    }
+    pthread_mutex_unlock(&g_br.mx);
 }
 
 static double ema(double prev, double v, uint64_t n) {

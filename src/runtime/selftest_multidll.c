@@ -692,6 +692,43 @@ static int keyed_blit_ok(uint32_t dd, int bpp, uint32_t flags, uint32_t lo, uint
     return ok;
 }
 
+static struct {
+    int n, fill, keyed;
+    uint32_t dst, src;
+    int d[4], s[4];
+} g_hb;
+static void rec_blt(uint32_t dst, int dl, int dt, int dr, int db, uint32_t src, int sl, int st, int sr, int sb,
+                    int keyed, int is_fill) {
+    g_hb.n++, g_hb.dst = dst, g_hb.src = src, g_hb.keyed = keyed, g_hb.fill = is_fill;
+    g_hb.d[0] = dl, g_hb.d[1] = dt, g_hb.d[2] = dr, g_hb.d[3] = db;
+    g_hb.s[0] = sl, g_hb.s[1] = st, g_hb.s[2] = sr, g_hb.s[3] = sb;
+}
+
+static void test_glyph_blt_hook(uint32_t dd) {
+    section("hle_dd_glyph_blt_hook hears every Blt, BltFast and colour fill");
+    uint32_t a = dd_surface(dd, CW, CH, 16), b = dd_surface(dd, CW, CH, 16);
+    hle_dd_glyph_blt_hook = rec_blt;
+    method(a, 5, 5, grect(1, 2, 5, 6), b, grect(0, 0, 4, 4), 0u, 0u);
+    CHECK(g_hb.n == 1 && g_hb.dst == a && g_hb.src == b && !g_hb.fill && g_hb.d[0] == 1 && g_hb.d[3] == 6 &&
+              g_hb.s[2] == 4,
+          "Blt reported");
+    method(a, 7, 5, 3u, 2u, b, grect(0, 0, 2, 2), 0u);
+    CHECK(g_hb.n == 2 && g_hb.d[0] == 3 && g_hb.d[1] == 2 && g_hb.d[2] == 5 && g_hb.d[3] == 4 && g_hb.s[3] == 2,
+          "BltFast reported at its destination");
+    uint32_t fx = galloc(100);
+    MEM32(fx) = 100, MEM32(fx + 80) = 0x1234u;
+    method(a, 5, 5, grect(0, 0, 8, 8), 0u, 0u, 0x400u, fx);
+    CHECK(g_hb.n == 3 && g_hb.fill && !g_hb.src && g_hb.d[2] == 8, "colour fill reported");
+    hle_dd_glyph_blt_hook = NULL;
+    {
+        uint8_t *px;
+        int w, h, pitch, bpp;
+        CHECK(hle_dd_surface_pixels(hle_dd_primary_surface_va(), &px, &w, &h, &pitch, &bpp), "primary surface VA");
+    }
+    method(a, 2, 0);
+    method(b, 2, 0);
+}
+
 static void test_ddraw_bounds(void) {
     section("IDirectDraw::GetCaps honours dwSize; keyed Blt clips negative rects");
     uint32_t out = galloc(4);
@@ -722,6 +759,7 @@ static void test_ddraw_bounds(void) {
     CHECK(keyed_blit_ok(dd, 16, 0x8000u, 0xF81Fu, 0xF81Fu, 0xF81Fu), "16bpp single-key Blt clipped");
     CHECK(keyed_blit_ok(dd, 16, 0x10000u, 0x0120u, 0x0122u, 0x0121u), "16bpp key-range Blt clipped");
     CHECK(keyed_blit_ok(dd, 8, 0x10000u, 0x00u, 0x00u, 0x00u), "8bpp keyed Blt clipped");
+    test_glyph_blt_hook(dd);
     method(dd, 2, 0);
 }
 

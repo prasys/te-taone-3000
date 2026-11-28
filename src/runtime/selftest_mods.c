@@ -1,0 +1,941 @@
+/* selftest_mods: the engine mods (sc3k_mods.c), GPU glyph tracking (sc3k_glyphs.c) and Modern Camera input
+ * (sc3k_input.c) against win32hle guest memory, with fake lifted functions standing in for the game's. */
+#include "sc3k_config.h"
+#include "sc3k_metal.h"
+#include "sc3k_mods.h"
+#include "sc3k_runtime.h"
+#include "win32hle.h"
+
+#include <SDL3/SDL.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void sc3k_input_register(void);
+
+static int g_pass, g_fail;
+#define CHECK(cond, ...)                                                                                               \
+    do {                                                                                                               \
+        if (cond) {                                                                                                    \
+            g_pass++;                                                                                                  \
+        } else {                                                                                                       \
+            g_fail++;                                                                                                  \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);                                                       \
+            fprintf(stderr, __VA_ARGS__);                                                                              \
+            fputc('\n', stderr);                                                                                       \
+        }                                                                                                              \
+    } while (0)
+
+static void section(const char *name) {
+    printf("-- %s\n", name);
+}
+
+/* ---- host stubs: viewport, presenter bridge ---- */
+static int g_vp[6];
+int sc3k_host_get_viewport(int *vx, int *vy, int *vw, int *vh, int *draw_w, int *draw_h) {
+    *vx = g_vp[0], *vy = g_vp[1], *vw = g_vp[2], *vh = g_vp[3], *draw_w = g_vp[4], *draw_h = g_vp[5];
+    return g_vp[2] > 0;
+}
+
+const char *sc3k_game_dir(void) {
+    return "";
+}
+const char *sc3k_user_dir(void) {
+    return "";
+}
+void sc3k_host_set_default_cursor(void) {}
+void sc3k_host_set_cursor_argb(const uint32_t *argb, int w, int h, int hot_x, int hot_y) {
+    (void)argb, (void)w, (void)h, (void)hot_x, (void)hot_y;
+}
+
+static int g_fonts_registered, g_font_w, g_font_key;
+static uint32_t g_font_id;
+void sc3k_ddraw_bridge_register_font(uint32_t font_id, const uint8_t *px8, int w, int h, int pitch, uint8_t key_idx,
+                                     int is_aa) {
+    (void)px8, (void)h, (void)pitch, (void)is_aa;
+    g_fonts_registered++, g_font_id = font_id, g_font_w = w, g_font_key = key_idx;
+}
+
+static sc3k_gpu_glyph_t g_glyphs[SC3K_MAX_GPU_GLYPHS];
+static int g_nglyphs, g_glyph_pushes;
+void sc3k_ddraw_bridge_set_glyphs(const sc3k_gpu_glyph_t *glyphs, int count) {
+    memcpy(g_glyphs, glyphs, (size_t)count * sizeof *glyphs);
+    g_nglyphs = count, g_glyph_pushes++;
+}
+
+/* ---- fake lifted functions (thiscall, callee pops) ---- */
+#define VA_PICK 0x00B9902Fu
+#define VA_LOCK 0x00DF0000u
+#define VA_UNLOCK 0x00DF0010u
+#define VA_VT78 0x00DF0020u
+static int g_locks, g_unlocks, g_vt78_calls;
+static uint32_t g_vt78_args[5];
+
+/* a map that covers screen [0, 1000) x [0, 800): tile = point / 10 */
+static void f_pick(void) {
+    const int32_t sx = (int32_t)A32(0), sy = (int32_t)A32(1);
+    const int hit = sx >= 0 && sx < 1000 && sy >= 0 && sy < 800;
+    if (hit) MEM32(A32(2)) = (uint32_t)(sx / 10), MEM32(A32(3)) = (uint32_t)(sy / 10);
+    RET(hit, 7);
+}
+static void f_lock(void) {
+    g_locks++;
+    RETV(0);
+}
+static void f_unlock(void) {
+    g_unlocks++;
+    RETV(0);
+}
+static void f_vt78(void) {
+    for (int i = 0; i < 5; i++)
+        g_vt78_args[i] = A32(i);
+    g_vt78_calls++;
+    RETV(5);
+}
+
+const recomp_dispatch_entry_t recomp_dispatch_table[] = {
+    {VA_PICK, f_pick},
+    {VA_LOCK, f_lock},
+    {VA_UNLOCK, f_unlock},
+    {VA_VT78, f_vt78},
+};
+const uint32_t recomp_dispatch_count = sizeof recomp_dispatch_table / sizeof *recomp_dispatch_table;
+
+/* ---- calling shims from the host ---- */
+static uint32_t call_va(uint32_t va, int nargs, const uint32_t *args) {
+    mach_enter();
+    const uint32_t sp = g_esp;
+    for (int i = nargs - 1; i >= 0; i--)
+        PUSH32(g_esp, args[i]);
+    PUSH32(g_esp, RECOMP_RETADDR);
+    recomp_func_t f = recomp_lookup_import(va);
+    if (!f) f = recomp_lookup(va);
+    if (!f) hle_fatal("selftest_mods: nothing at 0x%08X", va);
+    f();
+    const uint32_t eax = g_eax;
+    g_esp = sp;
+    mach_leave();
+    return eax;
+}
+
+static uint32_t api(const char *dll, const char *name, int nargs, ...) {
+    uint32_t args[16];
+    va_list ap;
+    va_start(ap, nargs);
+    for (int i = 0; i < nargs; i++)
+        args[i] = va_arg(ap, uint32_t);
+    va_end(ap);
+    const uint32_t va = hle_resolve_import2(dll, name, 0, 0);
+    if (!va) hle_fatal("selftest_mods: %s!%s unresolved", dll, name);
+    return call_va(va, nargs, args);
+}
+
+static uint32_t method(uint32_t obj, int slot, int nargs, ...) {
+    uint32_t args[16];
+    va_list ap;
+    args[0] = obj;
+    va_start(ap, nargs);
+    for (int i = 1; i <= nargs; i++)
+        args[i] = va_arg(ap, uint32_t);
+    va_end(ap);
+    return call_va(MEM32(MEM32(obj) + 4u * (uint32_t)slot), nargs + 1, args);
+}
+
+static uint32_t galloc(uint32_t n) {
+    void *p = hle_alloc(n);
+    if (!p) hle_fatal("selftest_mods: hle_alloc(%u)", n);
+    memset(p, 0, n);
+    return hle_va(p);
+}
+
+static uint32_t grect(int l, int t, int r, int b) {
+    const uint32_t p = galloc(16);
+    MEM32(p) = (uint32_t)l, MEM32(p + 4) = (uint32_t)t, MEM32(p + 8) = (uint32_t)r, MEM32(p + 12) = (uint32_t)b;
+    return p;
+}
+
+/* ---- QFS24 ---- */
+
+static uint32_t g_qp;
+static void q8(uint32_t v) {
+    MEM8(g_qp++) = (uint8_t)v;
+}
+
+/* The control-byte stream of n output bytes from long copies plus every short form; returns its true size. */
+static uint32_t build_qfs(uint32_t s, uint32_t target) {
+    g_qp = s;
+    q8(0x10), q8(0xFB), q8(0), q8(0), q8(0);
+    uint32_t total = 0;
+    q8(0x0D), q8(0), q8(0xAA);
+    total += 1 + 6;
+    q8(0x81), q8(0x40), q8(0), q8(0xBB);
+    total += 1 + 5;
+    q8(0xE1);
+    for (int i = 0; i < 8; i++)
+        q8(0xCC);
+    total += 8;
+    while (total + 1028u <= target) {
+        q8(0xCC), q8(0), q8(0), q8(0xFF);
+        total += 1028u;
+    }
+    q8(0xFD), q8(0xDD);
+    total += 1;
+    MEM8(s + 2) = (uint8_t)(total >> 16), MEM8(s + 3) = (uint8_t)(total >> 8), MEM8(s + 4) = (uint8_t)total;
+    return total;
+}
+
+static void test_qfs24(sc3k_config_t *cfg) {
+    section("QFS24: true RefPack size past 16 MB");
+    const uint32_t s = galloc(0x30000), dst = galloc(16);
+    const uint32_t big = build_qfs(s, 24134028u), declared = big & 0xFFFFFFu;
+    CHECK(big > 0x1000000u, "stream is %u bytes", big);
+    CHECK(sc3k_mod_qfs24_decompress(s, dst, declared) == big, "decompress reports %u",
+          sc3k_mod_qfs24_decompress(s, dst, declared));
+    CHECK(sc3k_mod_qfs24_size(s, declared) == big, "size reports the true size");
+    CHECK(sc3k_mod_qfs24_size(s, declared ^ 1u) == (declared ^ 1u), "a mismatching declaration is kept");
+    const uint32_t small = build_qfs(s, 100000u);
+    CHECK(sc3k_mod_qfs24_size(s, small) == small, "under 16 MB unchanged (%u)", small);
+    cfg->big_city_enabled = 0;
+    build_qfs(s, 24134028u);
+    CHECK(sc3k_mod_qfs24_size(s, declared) == declared, "big cities off: stock size");
+    cfg->big_city_enabled = 1;
+}
+
+#define VA_UNMAPPED 0x44440000u
+#define VA_EDGE 0x6EEE0000u
+
+/* Copies to just under the 256 MB output cap, then literal-only blocks across it, then a matching stop. */
+static uint32_t build_qfs_over_cap(uint32_t s) {
+    g_qp = s;
+    q8(0x10), q8(0xFB), q8(0), q8(0), q8(0);
+    uint64_t total = 0;
+    while (total + 1028u < 0x10000000ull) {
+        q8(0xCC), q8(0), q8(0), q8(0xFF);
+        total += 1028u;
+    }
+    while (total <= 0x10000000ull) {
+        q8(0xFB);
+        for (int i = 0; i < 112; i++)
+            q8(0xEE);
+        total += 112u;
+    }
+    q8(0xFC);
+    const uint32_t low = (uint32_t)total & 0xFFFFFFu;
+    MEM8(s + 2) = (uint8_t)(low >> 16), MEM8(s + 3) = (uint8_t)(low >> 8), MEM8(s + 4) = (uint8_t)low;
+    return low;
+}
+
+static void test_qfs24_bounds(void) {
+    section("QFS24: unmapped, bad magic, truncated at a reservation's end, output cap");
+    CHECK(hle_vm_readable_bytes(VA_UNMAPPED) == 0u, "0x%08X is unmapped", VA_UNMAPPED);
+    CHECK(sc3k_mod_qfs24_size(VA_UNMAPPED, 1234u) == 1234u, "unmapped stream keeps the declaration");
+    const uint32_t s = galloc(64);
+    MEM8(s) = 0x10, MEM8(s + 1) = 0xFC, MEM8(s + 5) = 0xFC;
+    CHECK(sc3k_mod_qfs24_size(s, 1u) == 1u, "bad magic 0x10FC keeps the declaration");
+    MEM8(s) = 0x90, MEM8(s + 1) = 0xFB;
+    CHECK(sc3k_mod_qfs24_size(s, 7u) == 7u, "bad magic 0x90FB keeps the declaration");
+
+    const uint32_t r = hle_vm_reserve(VA_EDGE, 0x10000u);
+    CHECK(r == VA_EDGE && hle_vm_readable_bytes(r) == 0x10000u && hle_vm_readable_bytes(r + 0x10000u) == 0u,
+          "a lone 64 KB reservation (%u readable)", hle_vm_readable_bytes(r));
+    if (r == VA_EDGE) {
+        const uint32_t e = r + 0x10000u - 16u;
+        g_qp = e;
+        q8(0x10), q8(0xFB), q8(0), q8(0), q8(10);
+        for (int i = 0; i < 4; i++)
+            q8(0x00), q8(0x00);
+        q8(0xC0), q8(0), q8(0);
+        CHECK(g_qp == r + 0x10000u, "stream ends exactly at the reservation");
+        CHECK(sc3k_mod_qfs24_size(e, 10u) == 10u, "a 4-byte op cut by the page edge: no fault, declaration kept");
+        MEM8(r + 0x10000u - 3u) = 0x80;
+        CHECK(sc3k_mod_qfs24_size(e, 10u) == 10u, "a 3-byte op cut by the page edge too");
+        MEM8(r + 0x10000u - 3u) = 0xE0;
+        CHECK(sc3k_mod_qfs24_size(e, 10u) == 10u, "a literal block cut by the page edge too");
+        hle_vm_release(r, 0x10000u);
+        CHECK(hle_vm_readable_bytes(r) == 0u, "released");
+    }
+
+    const uint32_t big = galloc(0x120000u);
+    const uint32_t low = build_qfs_over_cap(big);
+    CHECK(g_qp - big < 0x120000u, "over-cap stream is %u bytes", g_qp - big);
+    CHECK(sc3k_mod_qfs24_size(big, low) == low, "literal run past 256 MB output keeps the declaration");
+}
+
+/* ---- TRAVERSE ---- */
+
+static int traverse_all(uint32_t t, uint32_t ox, uint32_t oy, int side, uint8_t *seen, uint32_t *visits) {
+    uint32_t rv = 0;
+    *visits = 0;
+    while (sc3k_mod_rci_traverse_next(t, ox, oy, &rv) && rv) {
+        const uint32_t x = MEM32(ox), y = MEM32(oy);
+        if (x >= (uint32_t)side || y >= (uint32_t)side || seen[y * (uint32_t)side + x]) return 0;
+        seen[y * (uint32_t)side + x] = 1;
+        (*visits)++;
+    }
+    return 1;
+}
+
+static void test_traverse(void) {
+    section("TRAVERSE: every tile of a 512x512 map, once per pass");
+    const uint32_t t = galloc(0x40), ox = galloc(4), oy = galloc(4);
+    MEM32(t + 0x14) = 511, MEM32(t + 0x18) = 511;
+    uint8_t *seen = (uint8_t *)calloc(512u * 512u, 1);
+    uint32_t visits = 0;
+    CHECK(traverse_all(t, ox, oy, 512, seen, &visits) && visits == 512u * 512u, "visited %u distinct tiles", visits);
+    CHECK(MEM8(t) == 2 && MEM32(t + 0x2C) == 512u * 512u, "pass finished (state %u)", MEM8(t));
+    uint32_t rv = 7;
+    CHECK(sc3k_mod_rci_traverse_next(t, ox, oy, &rv) && rv == 0, "finished pass answers 0");
+    MEM8(t) = 0, MEM32(t + 0x2C) = 0;
+    memset(seen, 0, 512u * 512u);
+    CHECK(traverse_all(t, ox, oy, 512, seen, &visits) && visits == 512u * 512u, "second pass complete too");
+    free(seen);
+    MEM8(t) = 0, MEM32(t + 0x2C) = 0, MEM32(t + 0x14) = 255, MEM32(t + 0x18) = 255;
+    CHECK(!sc3k_mod_rci_traverse_next(t, ox, oy, &rv), "256x256 left to the game");
+    MEM32(t + 0x14) = 511, MEM32(t + 4) = 1;
+    CHECK(!sc3k_mod_rci_traverse_next(t, ox, oy, &rv), "stride mode left to the game");
+    MEM32(t + 4) = 0, MEM32(t + 0x2C) = 0;
+    MEM32(t + 0x0C) = (uint32_t)INT32_MIN, MEM32(t + 0x10) = (uint32_t)INT32_MIN;
+    MEM32(t + 0x14) = (uint32_t)INT32_MAX, MEM32(t + 0x18) = (uint32_t)INT32_MAX;
+    rv = 7;
+    CHECK(!sc3k_mod_rci_traverse_next(t, ox, oy, &rv) && rv == 7u, "INT32_MIN..INT32_MAX extents rejected");
+    MEM32(t + 0x0C) = 0, MEM32(t + 0x10) = 0, MEM32(t + 0x14) = 4999, MEM32(t + 0x18) = 4999;
+    CHECK(!sc3k_mod_rci_traverse_next(t, ox, oy, &rv) && rv == 7u, "5000x5000 grid rejected");
+    MEM32(t + 0x14) = 4095, MEM32(t + 0x18) = 4095;
+    CHECK(sc3k_mod_rci_traverse_next(t, ox, oy, &rv) && rv == 1u && MEM32(ox) < 4096u && MEM32(oy) < 4096u,
+          "4096x4096 still walked");
+    CHECK(!sc3k_mod_rci_traverse_next(0u, ox, oy, &rv) && !sc3k_mod_rci_traverse_next(t, 0u, oy, &rv) &&
+              !sc3k_mod_rci_traverse_next(t, ox, oy, NULL),
+          "null arguments rejected");
+}
+
+/* ---- ECOCURSOR ---- */
+
+static void eco_setup(uint32_t c, uint32_t vec, int side, int shuffled) {
+    memset(hle_ptr(c), 0, 0x40);
+    MEM32(c + 0x14) = (uint32_t)side - 1, MEM32(c + 0x18) = (uint32_t)side - 1;
+    const uint32_t n = (uint32_t)side * (uint32_t)side;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t x = i / (uint32_t)side, z = i % (uint32_t)side;
+        MEM16(vec + 2 * i) = (uint16_t)((z & 0xFF) | (x & 0xFF) << 8);
+    }
+    if (shuffled) MEM16(vec) = MEM16(vec + 2), MEM16(vec + 2) = 0;
+    MEM32(c + 0x20) = vec, MEM32(c + 0x24) = vec + 2 * n;
+}
+
+static void test_ecocursor(void) {
+    section("ECOCURSOR: full 16-bit coordinates on a 512-cell grid");
+    const uint32_t c = galloc(0x40), vec = galloc(512u * 512u * 2u), ox = galloc(4), oz = galloc(4);
+    eco_setup(c, vec, 512, 0);
+    sc3k_mod_eco_cursor_build(c);
+    uint32_t rv = 0, n = 0, order = 1;
+    while (sc3k_mod_eco_cursor_next(c, ox, oz, &rv) && rv) {
+        order &= MEM32(ox) == n / 512u && MEM32(oz) == n % 512u;
+        n++;
+    }
+    CHECK(n == 512u * 512u && order, "raster order, %u cells, x up to 511", n);
+    eco_setup(c, vec, 512, 1);
+    sc3k_mod_eco_cursor_build(c);
+    uint8_t *seen = (uint8_t *)calloc(512u * 512u, 1);
+    uint32_t distinct = 0, in_order = 0;
+    n = 0;
+    while (sc3k_mod_eco_cursor_next(c, ox, oz, &rv) && rv) {
+        const uint32_t k = MEM32(ox) * 512u + MEM32(oz);
+        distinct += k < 512u * 512u && !seen[k];
+        if (k < 512u * 512u) seen[k] = 1;
+        in_order += k == n++;
+    }
+    free(seen);
+    CHECK(distinct == 512u * 512u && in_order < 1000u, "shuffled with the game: %u distinct, %u in place", distinct,
+          in_order);
+    eco_setup(c, vec, 256, 0);
+    sc3k_mod_eco_cursor_build(c);
+    CHECK(!sc3k_mod_eco_cursor_next(c, ox, oz, &rv), "256 grid left to the game");
+
+    static const int32_t bad[][4] = {
+        {-5, 0, 511, 511}, {0, -1, 511, 511}, {0, 0, INT32_MAX, 511}, {0, 0, 4999, 4999}, {300, 0, 299, 511}};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        eco_setup(c, vec, 512, 0);
+        sc3k_mod_eco_cursor_build(c);
+        MEM32(c + 0x0C) = (uint32_t)bad[i][0], MEM32(c + 0x10) = (uint32_t)bad[i][1];
+        MEM32(c + 0x14) = (uint32_t)bad[i][2], MEM32(c + 0x18) = (uint32_t)bad[i][3];
+        sc3k_mod_eco_cursor_build(c);
+        CHECK(!sc3k_mod_eco_cursor_next(c, ox, oz, &rv), "extent (%d,%d)-(%d,%d) clears the list", bad[i][0], bad[i][1],
+              bad[i][2], bad[i][3]);
+    }
+    static const uint32_t vecs[][2] = {{0u, 0x1000u}, {0x2000u, 0x1000u}, {VA_UNMAPPED, VA_UNMAPPED + 0x80000u}};
+    for (size_t i = 0; i < sizeof vecs / sizeof vecs[0]; i++) {
+        eco_setup(c, vec, 512, 0);
+        MEM32(c + 0x20) = vecs[i][0], MEM32(c + 0x24) = vecs[i][1];
+        sc3k_mod_eco_cursor_build(c);
+        n = 0, order = 1;
+        while (sc3k_mod_eco_cursor_next(c, ox, oz, &rv) && rv) {
+            order &= MEM32(ox) == n / 512u && MEM32(oz) == n % 512u;
+            n++;
+        }
+        CHECK(n == 512u * 512u && order, "corrupt game list 0x%08X..0x%08X: raster order, no read", vecs[i][0],
+              vecs[i][1]);
+    }
+    sc3k_mod_eco_cursor_build(0u);
+}
+
+/* ---- GRIDCAP ---- */
+
+static void test_gridcap(void) {
+    section("GRIDCAP: power 600 / water 500 scale with width / 128 above 256");
+    const uint32_t l = galloc(0x40);
+    MEM32(l + 0x28) = 256, MEM16(l + 8) = 256;
+    CHECK(sc3k_mod_power_cap(l) == 600u && sc3k_mod_water_cap(l) == 500u, "256 stock");
+    MEM32(l + 0x28) = 1024, MEM16(l + 8) = 512;
+    CHECK(sc3k_mod_power_cap(l) == 4800u && sc3k_mod_water_cap(l) == 2000u, "power %u water %u", sc3k_mod_power_cap(l),
+          sc3k_mod_water_cap(l));
+}
+
+/* ---- LIST_COUNT / LIST_FIND ---- */
+
+#define RL_N 100000u
+static uint32_t rl_push_back(uint32_t list, uint32_t pool, uint32_t i, uint32_t val) {
+    const uint32_t head = MEM32(list), node = pool + 12u * i, last = MEM32(head + 4);
+    MEM32(node) = head, MEM32(node + 4) = last, MEM32(node + 8) = val;
+    MEM32(last) = node, MEM32(head + 4) = node;
+    return node;
+}
+static void rl_erase(uint32_t node) {
+    const uint32_t n = MEM32(node), p = MEM32(node + 4);
+    MEM32(p) = n, MEM32(n + 4) = p;
+}
+
+static void test_reglist(void) {
+    section("LIST_COUNT / LIST_FIND: O(1) registry add, find, remove, clear");
+    const uint32_t list = galloc(4), head = galloc(12), pool = galloc(12u * (RL_N + 8u));
+    MEM32(list) = head, MEM32(head) = head, MEM32(head + 4) = head;
+    CHECK(sc3k_mod_reg_list_count(list) == 0, "empty count 0");
+    rl_push_back(list, pool, 0, 0x5000000u);
+    CHECK(sc3k_mod_reg_list_count(list) == 1, "one node count 1");
+    for (uint32_t i = 1; i < RL_N; i++)
+        rl_push_back(list, pool, i, 0x5000000u + i * 16u);
+    CHECK(sc3k_mod_reg_list_count(list) == 2, "many nodes count min(n, 2)");
+    CHECK(sc3k_mod_reg_list_find(list, 0x5000000u + 77777u * 16u) == pool + 12u * 77777u, "first find indexes");
+    rl_erase(pool + 12u * 77777u);
+    const uint64_t t0 = hle_mono_ns();
+    int ok = 1;
+    for (uint32_t i = 0; i < 20000u; i++) {
+        const uint32_t k = (i * 7919u) % RL_N;
+        if (k == 77777u) continue;
+        const uint32_t node = sc3k_mod_reg_list_find(list, 0x5000000u + k * 16u);
+        ok &= node == pool + 12u * k;
+        if (node) rl_erase(node), rl_push_back(list, pool, k, 0x5000000u + k * 16u);
+        if (node) sc3k_mod_reg_list_on_add(list, MEM32(head + 4));
+    }
+    const double ms = (double)(hle_mono_ns() - t0) / 1e6;
+    CHECK(ok, "20000 finds/removes/re-adds return the right node");
+    CHECK(ms < 2000.0, "20000 indexed finds in %.1f ms", ms);
+    CHECK(sc3k_mod_reg_list_find(list, 0x5000000u + 77777u * 16u) == 0, "removed value absent");
+    CHECK(sc3k_mod_reg_list_find(list, 0x7000000u) == 0, "never-added value absent");
+    const uint32_t extra = rl_push_back(list, pool, RL_N, 0x7000000u);
+    sc3k_mod_reg_list_on_add(list, extra);
+    CHECK(sc3k_mod_reg_list_find(list, 0x7000000u) == extra, "on_add indexes push_back");
+    rl_erase(extra);
+    const uint32_t stale = 0x5000000u + 5u * 16u;
+    MEM32(pool + 12u * 5u + 8u) = 0x7100000u;
+    CHECK(sc3k_mod_reg_list_find(list, stale) == 0, "a stale cache hit is not trusted");
+    CHECK(sc3k_mod_reg_list_find(list, 0x7100000u) == pool + 12u * 5u, "rebuilt index finds the changed value");
+    rl_push_back(list, pool, RL_N + 1u, 0x5000000u + 9u * 16u);
+    sc3k_mod_reg_list_clear(list);
+    const uint32_t dup = sc3k_mod_reg_list_find(list, 0x5000000u + 9u * 16u);
+    CHECK(dup == pool + 12u * 9u, "duplicate values fall back to the front-first walk");
+}
+
+/* ---- SPRJOURNAL ---- */
+
+static void test_sprjournal(sc3k_config_t *cfg) {
+    section("SPRJOURNAL: 11-bit x/y records, applied to cells and the live zoom");
+    sc3k_mods_apply_config(cfg);
+    const uint32_t r = sc3k_mod_spr_journal_pack(2, 1000, 700, 3);
+    CHECK((r & 3u) == 2u && ((r >> 2) & 7u) == 3u && ((r >> 5) & 0x7FFu) == 1000u && ((r >> 16) & 0x7FFu) == 700u,
+          "pack 0x%08X", r);
+    const uint32_t iso = galloc(0x480), vt = galloc(0x100), lvt = galloc(0x10), cols = galloc(4u * 1024u);
+    const uint32_t cells = galloc(1024u * 0x14u), vec = galloc(64);
+    MEM32(iso) = vt, MEM32(vt + 0x78) = VA_VT78;
+    MEM32(iso + 0x46C) = lvt, MEM32(lvt + 4) = VA_LOCK, MEM32(lvt + 8) = VA_UNLOCK;
+    MEM32(iso + 0x14) = 1024, MEM32(iso + 0x18) = 1024, MEM32(iso + 0x28) = 1, MEM32(iso + 0x24) = cols;
+    MEM32(cols + 4u * 900u) = cells;
+    for (uint32_t z = 0; z < 5; z++)
+        MEM32(0x00BF24F0u + 4u * z) = 1u << z;
+    MEM16(cells + 600u * 0x14u + 0x10u) = 0x10;
+    MEM32(vec) = sc3k_mod_spr_journal_pack(2, 900, 800, 2);
+    MEM32(vec + 4) = sc3k_mod_spr_journal_pack(0, 900, 600, 4);
+    MEM32(vec + 8) = sc3k_mod_spr_journal_pack(2, 1000, 1001, 1);
+    MEM32(vec + 12) = sc3k_mod_spr_journal_pack(2, 2000, 5, 0);
+    MEM32(iso + 0x448) = vec, MEM32(iso + 0x44C) = vec + 16;
+    mach_enter();
+    g_esp = galloc(0x1000) + 0xF00u;
+    const int applied = sc3k_mod_spr_journal_apply(iso);
+    mach_leave();
+    CHECK(applied && g_locks == 1 && g_unlocks == 1, "applied under the iso lock");
+    CHECK(MEM16(cells + 800u * 0x14u + 0x10u) == 0x4 && MEM16(cells + 600u * 0x14u + 0x10u) == 0,
+          "cell flags set 0x%X / cleared 0x%X", MEM16(cells + 800u * 0x14u + 0x10u),
+          MEM16(cells + 600u * 0x14u + 0x10u));
+    CHECK(g_vt78_calls == 1 && g_vt78_args[0] == 1000u && g_vt78_args[1] == 1001u && g_vt78_args[3] == 8u,
+          "live zoom via vt+0x78 (%d calls)", g_vt78_calls);
+    CHECK(MEM32(iso + 0x44C) == MEM32(iso + 0x448), "journal emptied");
+    cfg->big_city_enabled = 0;
+    sc3k_mods_apply_config(cfg);
+    CHECK(sc3k_mod_spr_journal_pack(2, 0x12, 0x34, 3) == 0x03341202u, "stock byte records when off");
+    CHECK(!sc3k_mod_spr_journal_apply(iso), "stock apply when off");
+    cfg->big_city_enabled = 1;
+    sc3k_mods_apply_config(cfg);
+}
+
+/* ---- camera, sim QoL, SIMSPR .rdata ---- */
+
+static void test_camera(sc3k_config_t *cfg) {
+    section("OVERSCROLL + edge slide, drag feel, arrows kept, SIMSPR scroll steps");
+    const uint32_t view = galloc(0x200), frame = galloc(0x40);
+    MEM32(view + 0x158) = galloc(0x40), MEM32(view + 0x20) = 704, MEM32(view + 0x24) = 544;
+    mach_enter();
+    g_esp = galloc(0x1000) + 0xF00u, g_ebp = frame + 0x20u;
+    float dx = 700.0f, dy = 0.0f;
+    CHECK(sc3k_mod_cam_translate_overscroll(view, &dx, &dy) && dx == 700.0f, "75%% overscroll accepts a probe");
+    CHECK(MEM32(frame + 0x28) == 87u, "centre tile from the probe (%u)", MEM32(frame + 0x28));
+    dx = 1000.0f, dy = 0.0f;
+    const int slid = sc3k_mod_cam_translate_overscroll(view, &dx, &dy);
+    CHECK(slid && dx > 0.0f && dx < 1000.0f && fabsf(dy) > 0.0f, "blocked push slides along the edge (%.0f, %.0f)",
+          (double)dx, (double)dy);
+    dx = 5000.0f, dy = 5000.0f;
+    CHECK(!sc3k_mod_cam_translate_overscroll(view, &dx, &dy), "nothing to slide along: refused");
+    cfg->camera_overscroll = 50;
+    dx = 700.0f, dy = 0.0f;
+    CHECK(!sc3k_mod_cam_translate_overscroll(view, &dx, &dy), "overscroll 50 = stock refusal");
+    cfg->camera_overscroll = 75;
+    mach_leave();
+
+    CHECK(sc3k_mod_cam_drag_divisor() == -cfg->camera_drag_divisor, "drag divisor %d", sc3k_mod_cam_drag_divisor());
+    MEM8(view + 0x177) = 1;
+    hle_input_key(1, 0x26, 0x48);
+    sc3k_mod_cam_drag_keep_arrows(view);
+    CHECK(MEM8(view + 0x1E1) == 1 && MEM8(view + 0x1E2) == 0, "held up arrow re-latched");
+    hle_input_key(0, 0x26, 0x48);
+
+    const uint32_t spr = 0x00B90000u;
+    for (int i = 0; i < 5; i++) {
+        const float v = 32.0f;
+        memcpy(hle_ptr(spr + 0x67690u + 4u * (uint32_t)i), &v, 4);
+    }
+    const float dz0 = 12.0f;
+    memcpy(hle_ptr(spr + 0x676A4u), &dz0, 4);
+    hle_module_register_lifted("C:\\SC3K\\Apps\\SIMSPR.DLL", spr, 0x80000u, 0, 0, 0, 0);
+    cfg->camera_scroll_speed = 24.0f, cfg->camera_drag_deadzone = 4.0f;
+    sc3k_mods_apply_config(cfg);
+    float st[5], dz;
+    memcpy(st, hle_ptr(spr + 0x67690u), sizeof st);
+    memcpy(&dz, hle_ptr(spr + 0x676A4u), 4);
+    CHECK(st[0] == 24.0f && st[4] == 24.0f && dz == 4.0f, "scroll steps %.0f, dead zone %.0f", (double)st[0],
+          (double)dz);
+    const float bad = NAN;
+    memcpy(hle_ptr(spr + 0x67690u), &bad, 4);
+    cfg->camera_scroll_speed = 40.0f;
+    sc3k_mods_apply_config(cfg);
+    memcpy(st, hle_ptr(spr + 0x67690u), sizeof st);
+    CHECK(st[1] == 24.0f, "unexpected .rdata left alone");
+}
+
+static void test_sim(sc3k_config_t *cfg) {
+    section("SIMRUN, clock, LVWRAP, SIRENS, Big City sizes");
+    CHECK(sc3k_mod_sim_run_while_scrolling() && sc3k_mod_sim_scroll_anim_rate() == 60.0, "run while scrolling");
+    cfg->sim_run_while_scrolling = 0;
+    CHECK(sc3k_mod_sim_scroll_anim_rate() == 0.0, "stock scroll rate 0");
+    cfg->sim_run_while_scrolling = 1;
+    CHECK(sc3k_mod_sim_clock_ms() == 50u, "clock 50 ms");
+    cfg->sim_clock_ms = 0;
+    CHECK(sc3k_mod_sim_clock_ms() == 1000u, "clock 0 = stock 1000");
+    cfg->sim_clock_ms = 10;
+    CHECK(sc3k_mod_sim_clock_ms() == 50u, "clock floor 50");
+    cfg->sim_clock_ms = 50;
+    CHECK(sc3k_mod_lv_avg_clamp(300u * 10u, 10u) == 255u && sc3k_mod_lv_avg_clamp(2000u, 10u) == 200u, "LV capped");
+    cfg->sim_lv_wrap_fix = 0;
+    CHECK((uint8_t)sc3k_mod_lv_avg_clamp(3000u, 10u) == 44u, "LV stock wraps");
+    cfg->sim_lv_wrap_fix = 1;
+    CHECK(sc3k_mod_lv_avg_clamp(5u, 0u) == 0u, "LV zero count");
+    int grants = 0, other = 0;
+    for (int i = 0; i < 20000; i++) {
+        const uint32_t t = sc3k_mod_siren_threshold();
+        grants += t == 0u, other += t != 0u && t != 100u;
+    }
+    CHECK(grants == 1 && !other, "one siren in 20000 rolls inside the 30 s cooldown (%d)", grants);
+    cfg->sim_siren_fix = 0;
+    CHECK(sc3k_mod_siren_threshold() == 0x50u, "sirens stock 0x50");
+    cfg->sim_siren_fix = 1;
+    CHECK(sc3k_mod_dirt_depth(1023) == 9u && sc3k_mod_river_samples(0) == 0x1000u && sc3k_mod_river_shift(0) == 12u &&
+              sc3k_mod_river_alloc_bytes(0) == 0x8000u,
+          "1024 terrain: depth 9, 4096 river samples");
+    CHECK(sc3k_mod_dirt_depth(255) == 8u && sc3k_mod_river_samples(0) == 0x400u && sc3k_mod_river_shift(0) == 10u,
+          "256 terrain stock");
+    CHECK(sc3k_mod_clamp_z(1024) == 256u && sc3k_mod_clamp_z(192) == 192u, "vertical extent clamp");
+    cfg->big_city_size = 700;
+    CHECK(sc3k_mod_largest_map_size() == 640u, "New City size snapped to %u", sc3k_mod_largest_map_size());
+    cfg->big_city_enabled = 0;
+    CHECK(sc3k_mod_largest_map_size() == 256u, "Big Cities off: 256");
+    cfg->big_city_enabled = 1, cfg->big_city_size = 512;
+}
+
+/* ---- edit focus ---- */
+
+static void test_focus(void) {
+    section("edit-box focus through GZGraphicD -> sink -> focused child");
+    const uint32_t win = galloc(0x40), sink = galloc(0x40), f = galloc(0x120);
+    MEM32(0x00670000u + 0x6CDB8u) = win;
+    MEM32(win) = 0x00670000u + 0x1F740u, MEM32(win + 0x30) = sink;
+    MEM32(sink) = 0x006E0000u + 0x2DB80u, MEM32(sink + 0x2C) = f;
+    MEM32(f) = 0x006E0000u + 0x2BF10u;
+    CHECK(sc3k_mods_text_field_focused(), "GZWIND edit box always text");
+    MEM32(f) = 0x00C10000u + 0xA5F7Cu;
+    CHECK(!sc3k_mods_text_field_focused(), "SIMUI field without its caret flag");
+    MEM8(f + 0x111) = 1;
+    CHECK(sc3k_mods_text_field_focused(), "SIMUI field with +0x111");
+    MEM32(f) = 0x00C10000u + 0x1234u;
+    CHECK(!sc3k_mods_text_field_focused(), "other window: not text");
+    MEM32(f) = 0x00C10000u + 0xA5F7Cu, MEM32(win) = 0x1234u;
+    CHECK(!sc3k_mods_text_field_focused(), "unknown root window: not text");
+    MEM32(win) = 0x00670000u + 0x1F740u;
+}
+
+static void set_focus(int on) {
+    MEM8(MEM32(MEM32(MEM32(0x00670000u + 0x6CDB8u) + 0x30) + 0x2C) + 0x111) = (uint8_t)on;
+}
+
+/* ---- glyphs ---- */
+
+static uint32_t dd_surface(uint32_t dd, int w, int h, int bpp, uint32_t caps) {
+    const uint32_t desc = galloc(108), out = galloc(4);
+    MEM32(desc) = 108, MEM32(desc + 4) = caps == 0x200u ? 1u : 7u, MEM32(desc + 8) = (uint32_t)h;
+    MEM32(desc + 12) = (uint32_t)w, MEM32(desc + 104) = caps;
+    if (bpp == 8) MEM32(desc + 4) |= 0x1000u, MEM32(desc + 72) = 32, MEM32(desc + 76) = 0x60, MEM32(desc + 84) = 8;
+    return method(dd, 6, 3, desc, out, 0u) == 0 ? MEM32(out) : 0;
+}
+
+static uint32_t raster_of(uint32_t surf) {
+    const uint32_t r = galloc(0x48), sub = galloc(8);
+    MEM32(r + 0x44) = sub, MEM32(sub + 4) = surf;
+    return r;
+}
+
+static const sc3k_gpu_glyph_t *glyph_at(int x, int y) {
+    for (int i = 0; i < g_nglyphs; i++)
+        if (g_glyphs[i].src_x == x && g_glyphs[i].src_y == y) return &g_glyphs[i];
+    return NULL;
+}
+
+static void *present_from_host(void *arg) {
+    const int rounds = *(const int *)arg;
+    for (int i = 0; i < rounds; i++)
+        sc3k_glyphs_on_primary_present();
+    return NULL;
+}
+
+static void run_present_thread(int rounds) {
+    pthread_t th;
+    if (pthread_create(&th, NULL, present_from_host, &rounds) == 0) pthread_join(th, NULL);
+}
+
+/* A live settings change re-sends the primary from thread 0 while the guest keeps drawing. */
+static void test_glyph_live_refresh(uint32_t font, uint32_t prim) {
+    const uint32_t on_prim = raster_of(prim);
+    sc3k_glyphs_record_draw(font, on_prim, 100, 100, 'A');
+    CHECK(glyph_at(100, 100) != NULL, "a glyph drawn straight onto the primary");
+    sc3k_config_t *cfg = sc3k_config_global();
+    cfg->gpu_glyphs = 0;
+    run_present_thread(1);
+    CHECK(g_nglyphs == 0, "toggled off from another thread: presenter cleared (%d)", g_nglyphs);
+    cfg->gpu_glyphs = 1;
+    run_present_thread(1);
+    CHECK(g_nglyphs == 1 && glyph_at(100, 100), "toggled on from another thread: primary re-sent (%d)", g_nglyphs);
+    pthread_t th;
+    int rounds = 2000;
+    const int started = pthread_create(&th, NULL, present_from_host, &rounds) == 0;
+    for (int i = 0; i < 2000; i++)
+        sc3k_glyphs_record_draw(font, on_prim, 100 + (i & 7) * 8, 100, 'A');
+    if (started) pthread_join(th, NULL);
+    sc3k_glyphs_on_primary_present();
+    CHECK(started && g_nglyphs >= 1 && glyph_at(100, 100), "concurrent draw + host refresh stays consistent (%d)",
+          g_nglyphs);
+}
+
+static void test_glyphs(void) {
+    section("GPU glyphs: DrawGlyph records follow Blts to the primary");
+    const uint32_t out = galloc(4);
+    CHECK(api("ddraw.dll", "DirectDrawCreate", 3, 0u, out, 0u) == 0, "DirectDrawCreate");
+    const uint32_t dd = MEM32(out);
+    method(dd, 21, 3, 640u, 480u, 16u);
+    const uint32_t prim = dd_surface(dd, 0, 0, 16, 0x200u), back = dd_surface(dd, 640, 480, 16, 0x40u);
+    const uint32_t sheet_dd = dd_surface(dd, 64, 16, 8, 0x40u);
+    CHECK(prim && back && sheet_dd && hle_dd_primary_surface_va() == prim, "surfaces");
+    uint8_t *spx;
+    int w, h, pitch, bpp;
+    hle_dd_surface_pixels(sheet_dd, &spx, &w, &h, &pitch, &bpp);
+    memset(spx, 0, (size_t)pitch * (size_t)h);
+    for (int i = 1; i < 6; i++)
+        spx[i * pitch + 2] = (uint8_t)i;
+    const uint32_t font = galloc(0x40), tab = galloc(256 * 20), pal = galloc(0x14), pe = galloc(64);
+    MEM32(font + 0x14) = tab, MEM32(font + 0x20) = pal, MEM32(font + 0x34) = raster_of(sheet_dd);
+    MEM32(pal + 8) = 17, MEM32(pal + 0xC) = 16, MEM32(pal + 0x10) = pe, MEM16(pe + 2) = 0xF800;
+    MEM32(tab + 'A' * 20 + 8) = 8, MEM32(tab + 'A' * 20 + 12) = 12;
+    MEM32(tab + 'B' * 20) = 8, MEM32(tab + 'B' * 20 + 8) = 16, MEM32(tab + 'B' * 20 + 12) = 12;
+    const uint32_t dst = raster_of(back);
+
+    sc3k_glyphs_record_draw(font, dst, 10, 20, 'A');
+    sc3k_glyphs_record_draw(font, dst, 50, 40, 'B');
+    CHECK(g_fonts_registered == 1 && g_font_id == font && g_font_w == 64 && g_font_key == 0, "font sheet registered");
+    method(prim, 5, 5, grect(0, 0, 640, 480), back, grect(0, 0, 640, 480), 0u, 0u);
+    const sc3k_gpu_glyph_t *a = glyph_at(10, 20);
+    CHECK(g_nglyphs == 2 && a && a->src_w == 8 && a->src_h == 12 && a->atlas_x == 0 && a->fg_rgba == 0xFF0000FFu &&
+              a->font_id == font && a->is_aa,
+          "two glyphs on the primary (%d), red, anti-aliased", g_nglyphs);
+
+    method(back, 7, 5, 0u, 40u, back, grect(2, 40, 100, 52), 0u);
+    method(prim, 5, 5, grect(0, 0, 640, 480), back, grect(0, 0, 640, 480), 0u, 0u);
+    const sc3k_gpu_glyph_t *b = glyph_at(48, 40);
+    CHECK(b && b->atlas_x == 8 && !glyph_at(50, 40), "ticker self-scroll moved B to x 48");
+
+    const uint32_t fx = galloc(100);
+    MEM32(fx) = 100, MEM32(fx + 80) = 0x1234;
+    method(back, 5, 5, grect(48, 30, 52, 60), 0u, 0u, 0x400u, fx);
+    method(prim, 5, 5, grect(0, 0, 640, 480), back, grect(0, 0, 640, 480), 0u, 0u);
+    b = glyph_at(52, 40);
+    CHECK(b && b->src_w == 4 && b->atlas_x == 12, "fill over its left half trims B");
+    method(back, 5, 5, grect(0, 0, 320, 240), 0u, 0u, 0x400u, fx);
+    method(prim, 5, 5, grect(0, 0, 640, 480), back, grect(0, 0, 640, 480), 0u, 0u);
+    CHECK(g_nglyphs == 0, "an opaque fill drops what it covers (%d left)", g_nglyphs);
+    test_glyph_live_refresh(font, prim);
+}
+
+/* ---- Modern Camera input ---- */
+
+static SDL_Event key_ev(SDL_Scancode sc, int down) {
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.scancode = sc;
+    return e;
+}
+
+static void pump(void) {
+    api("user32.dll", "GetAsyncKeyState", 1, 0u);
+}
+
+static void test_input(sc3k_config_t *cfg) {
+    section("Modern Camera: WASD/QE, M3 drag, smooth wheel zoom, viewport mouse mapping");
+    sc3k_input_register();
+    set_focus(0);
+    MEM32(MEM32(MEM32(0x00670000u + 0x6CDB8u) + 0x30) + 0x2C) = galloc(0x120);
+    MEM32(MEM32(MEM32(MEM32(0x00670000u + 0x6CDB8u) + 0x30) + 0x2C)) = 0x00C10000u + 0xA5F7Cu;
+    SDL_Event e = key_ev(SDL_SCANCODE_W, 1);
+    sc3k_input_handle_sdl_event(&e);
+    pump();
+    CHECK((hle_input_vk(0x26) & 0x80) && !(hle_input_vk('W') & 0x80), "W pans as the up arrow");
+    set_focus(1);
+    pump();
+    CHECK(!(hle_input_vk(0x26) & 0x80), "focus into an edit box releases the arrow");
+    e = key_ev(SDL_SCANCODE_W, 0);
+    sc3k_input_handle_sdl_event(&e);
+    e = key_ev(SDL_SCANCODE_A, 1);
+    sc3k_input_handle_sdl_event(&e);
+    pump();
+    CHECK((hle_input_vk('A') & 0x80) && !(hle_input_vk(0x25) & 0x80), "typing A in an edit box stays A");
+    e = key_ev(SDL_SCANCODE_A, 0);
+    sc3k_input_handle_sdl_event(&e);
+    set_focus(0);
+    e = key_ev(SDL_SCANCODE_E, 1);
+    sc3k_input_handle_sdl_event(&e);
+    pump();
+    CHECK((hle_input_vk(0x22) & 0x80) && !(hle_input_vk('A') & 0x80), "E rotates as PageDown");
+    e = key_ev(SDL_SCANCODE_E, 0);
+    sc3k_input_handle_sdl_event(&e);
+    pump();
+    CHECK(!(hle_input_vk(0x22) & 0x80), "E release matches");
+
+    SDL_Event m;
+    memset(&m, 0, sizeof m);
+    m.type = SDL_EVENT_MOUSE_BUTTON_DOWN, m.button.button = SDL_BUTTON_MIDDLE;
+    sc3k_input_handle_sdl_event(&m);
+    pump();
+    CHECK(hle_input_vk(0x02) & 0x80, "middle button drags as the right button");
+    m.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    sc3k_input_handle_sdl_event(&m);
+    pump();
+    CHECK(!(hle_input_vk(0x02) & 0x80), "middle release ends the drag");
+
+    const uint8_t t0 = hle_input_vk(0x6B) & 1u;
+    memset(&m, 0, sizeof m);
+    m.type = SDL_EVENT_MOUSE_WHEEL, m.wheel.y = 0.4f;
+    for (int i = 0; i < 3; i++)
+        sc3k_input_handle_sdl_event(&m);
+    pump();
+    CHECK((hle_input_vk(0x6B) & 1u) != t0 && !(hle_input_vk(0x6B) & 0x80), "1.2 trackpad notches = one zoom-in tap");
+    const uint8_t t1 = hle_input_vk(0x6D) & 1u;
+    m.wheel.y = -1.5f;
+    sc3k_input_handle_sdl_event(&m);
+    pump();
+    CHECK((hle_input_vk(0x6D) & 1u) != t1, "a notch and a half down = zoom-out tap");
+
+    SDL_Window *win = SDL_CreateWindow("selftest_mods", 1000, 800, 0);
+    CHECK(win != NULL, "SDL window: %s", SDL_GetError());
+    if (win) {
+        int gw, gh, gb;
+        hle_dd_mode(&gw, &gh, &gb);
+        g_vp[0] = 200, g_vp[1] = 200, g_vp[2] = 1600, g_vp[3] = 1200, g_vp[4] = 2000, g_vp[5] = 1600;
+        memset(&m, 0, sizeof m);
+        m.type = SDL_EVENT_MOUSE_MOTION, m.motion.windowID = SDL_GetWindowID(win);
+        m.motion.x = 500.0f, m.motion.y = 400.0f;
+        sc3k_input_handle_sdl_event(&m);
+        pump();
+        int x, y;
+        hle_input_position(&x, &y);
+        CHECK(x == gw / 2 && y == gh / 2, "HiDPI viewport centre -> guest (%d, %d) of %dx%d", x, y, gw, gh);
+        m.motion.x = 100.0f, m.motion.y = 100.0f;
+        sc3k_input_handle_sdl_event(&m);
+        pump();
+        hle_input_position(&x, &y);
+        CHECK(x == 0 && y == 0, "viewport corner -> (0, 0), got (%d, %d)", x, y);
+        g_vp[2] = 0;
+        m.motion.x = 500.0f, m.motion.y = 400.0f;
+        sc3k_input_handle_sdl_event(&m);
+        pump();
+        hle_input_position(&x, &y);
+        CHECK(x == gw / 2 && y == gh / 2, "no viewport: aspect-fit fallback (%d, %d)", x, y);
+        SDL_DestroyWindow(win);
+    }
+    cfg->modern_camera = 0;
+    e = key_ev(SDL_SCANCODE_W, 1);
+    sc3k_input_handle_sdl_event(&e);
+    pump();
+    CHECK((hle_input_vk('W') & 0x80) && !(hle_input_vk(0x26) & 0x80), "Modern Camera off: W is W");
+    e = key_ev(SDL_SCANCODE_W, 0);
+    sc3k_input_handle_sdl_event(&e);
+    pump();
+    cfg->modern_camera = 1;
+}
+
+static void send_ev(Uint32 type) {
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = type;
+    sc3k_input_handle_sdl_event(&e);
+}
+
+static void send_wheel(float y) {
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = SDL_EVENT_MOUSE_WHEEL, e.wheel.y = y;
+    sc3k_input_handle_sdl_event(&e);
+}
+
+static void send_key(SDL_Scancode sc, int down) {
+    SDL_Event e = key_ev(sc, down);
+    sc3k_input_handle_sdl_event(&e);
+}
+
+static void test_focus_loss(void) {
+    section("Focus loss releases held keys, the M3 drag and the wheel fraction");
+    set_focus(0);
+    SDL_Event m;
+    memset(&m, 0, sizeof m);
+    m.type = SDL_EVENT_MOUSE_BUTTON_DOWN, m.button.button = SDL_BUTTON_MIDDLE;
+    sc3k_input_handle_sdl_event(&m);
+    send_key(SDL_SCANCODE_W, 1);
+    send_key(SDL_SCANCODE_LEFT, 1);
+    send_wheel(0.7f);
+    pump();
+    CHECK((hle_input_vk(0x02) & 0x80) && (hle_input_vk(0x26) & 0x80) && (hle_input_vk(0x25) & 0x80),
+          "M3, W and Left held");
+    send_ev(SDL_EVENT_WINDOW_FOCUS_LOST);
+    pump();
+    CHECK(!(hle_input_vk(0x02) & 0x80), "M3 drag released (VK_RBUTTON up)");
+    CHECK(!(hle_input_vk(0x26) & 0x80), "W camera pan released (VK_UP up)");
+    CHECK(!(hle_input_vk(0x25) & 0x80), "Left arrow released (VK_LEFT up)");
+    const uint8_t t0 = hle_input_vk(0x6B) & 1u;
+    send_wheel(0.5f);
+    pump();
+    CHECK((hle_input_vk(0x6B) & 1u) == t0, "the 0.7 wheel fraction was dropped: 0.5 more is no zoom tap");
+    send_wheel(0.5f);
+    pump();
+    CHECK((hle_input_vk(0x6B) & 1u) != t0, "a fresh full notch still zooms");
+    send_key(SDL_SCANCODE_W, 0);
+    send_key(SDL_SCANCODE_LEFT, 0);
+    m.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    sc3k_input_handle_sdl_event(&m);
+    pump();
+
+    set_focus(1);
+    send_key(SDL_SCANCODE_A, 1);
+    pump();
+    CHECK(hle_input_vk('A') & 0x80, "A held as a letter in an edit box");
+    send_ev(SDL_EVENT_WINDOW_FOCUS_LOST);
+    pump();
+    CHECK(!(hle_input_vk('A') & 0x80), "focus loss releases the letter-mapped camera key");
+    send_key(SDL_SCANCODE_A, 0);
+    set_focus(0);
+
+    static const Uint32 hide[] = {SDL_EVENT_WINDOW_MINIMIZED, SDL_EVENT_WINDOW_HIDDEN};
+    for (size_t i = 0; i < sizeof hide / sizeof hide[0]; i++) {
+        send_key(SDL_SCANCODE_D, 1);
+        pump();
+        send_ev(hide[i]);
+        pump();
+        CHECK(!(hle_input_vk(0x27) & 0x80), "window event 0x%X releases D", (unsigned)hide[i]);
+        send_key(SDL_SCANCODE_D, 0);
+    }
+
+    send_key(SDL_SCANCODE_S, 1);
+    pump();
+    memset(&m, 0, sizeof m);
+    m.type = SDL_EVENT_MOUSE_MOTION, m.motion.x = 5.0f, m.motion.y = 5.0f;
+    for (int i = 0; i < 600; i++)
+        sc3k_input_handle_sdl_event(&m);
+    send_ev(SDL_EVENT_WINDOW_FOCUS_LOST);
+    pump();
+    CHECK(!(hle_input_vk(0x28) & 0x80), "reset survives a full input queue");
+    send_key(SDL_SCANCODE_S, 0);
+    pump();
+}
+
+int main(void) {
+    sc3k_config_t *cfg = sc3k_config_global();
+    cfg->gpu_glyphs = 1, cfg->modern_camera = 1, cfg->big_city_enabled = 1;
+    hle_mem_init();
+    if (!hle_vm_reserve(0x00620000u, 0x00790000u)) hle_fatal("selftest_mods: dense module span not reservable");
+    win32hle_register(win32hle_kernel32);
+    win32hle_register(win32hle_kernel32_ext);
+    win32hle_register(win32hle_module);
+    win32hle_register(win32hle_user32);
+    win32hle_register(win32hle_gdi32);
+    win32hle_register(win32hle_ddraw);
+    if (!SDL_Init(SDL_INIT_VIDEO)) fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+    section("seed_host_env: widescreen -r<W>x<H> from the config");
+    cfg->start_w = 1600, cfg->start_h = 900;
+    sc3k_win32_ext_register();
+    const uint32_t cmd = api("kernel32.dll", "GetCommandLineA", 0);
+    CHECK(cmd && strstr((const char *)hle_ptr(cmd), " -r1600x900") != NULL, "command line %s",
+          cmd ? (const char *)hle_ptr(cmd) : "(none)");
+    CHECK(api("user32.dll", "GetSystemMetrics", 1, 0u) == 1600u && api("user32.dll", "GetSystemMetrics", 1, 1u) == 900u,
+          "screen 1600x900");
+    test_qfs24(cfg);
+    test_qfs24_bounds();
+    test_traverse();
+    test_ecocursor();
+    test_gridcap();
+    test_reglist();
+    test_sprjournal(cfg);
+    test_camera(cfg);
+    test_sim(cfg);
+    test_focus();
+    test_glyphs();
+    test_input(cfg);
+    test_focus_loss();
+    SDL_Quit();
+    printf("selftest_mods: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

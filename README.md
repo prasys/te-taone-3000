@@ -5,11 +5,24 @@ Native Apple Silicon (`arm64` macOS + **Metal** + **SDL3**) static recompilation
 - **100% Native Metal & SDL3:** 2D DirectDraw/GDI guest-memory surface HLE uploading dirty rects to `Metal.framework` (`CAMetalLayer`), native `.cur` cursors, and SDL3 CoreAudio DirectSound mixing (`GZSOUNDD.DLL` + `AUDIO.DLL`). **Zero Vulkan, zero MoltenVK, zero DXVK, zero Wine, zero Rosetta 2, zero SDL2.**
 - **Multi-DLL `pcrecomp` + `win32hle` Architecture:** 31 lifted PE32 runtime modules (`SC3U.exe` + GZCOM director DLLs + `MSVCRT.DLL`), with `MSVCP60.DLL`/`MSVCIRT.DLL`/`UV.DLL` served by HLE, packed into a dense **9.7 MB** virtual address span (`0x00400000–0x00DA7000`) for O(1) indirect dispatch.
 - **No Copyrighted Material Checked In:** Bring your own local GOG installer under gitignored `work/`. Nothing from EA/Maxis or lifted C output is ever committed.
+- **License:** First-party Te Tāone 3000 code is GNU GPLv3 ([`LICENSE`](LICENSE), `GPL-3.0-or-later`); vendored `third_party/pcrecomp/` stays MIT. See [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Current Status
 
 - **Phase 0 (Complete):** Full 36-binary census, `dxwrapper` & `sc3kre` audits, and a 4-module smoke-lift. See [docs/EXPLORATION.md](docs/EXPLORATION.md).
 - **Phase 1–2 (Main Menu reached):** `31` modules lifted into a dense `0x00400000–0x00DA7000` span (`95,952` entries, `98.923%` `.text`, `0` lift errors, `291/291` `arm64` compiles, `388/388` difftest), `338/338` system imports resolved, and the game boots natively to its Main Menu at `1024x768` and in Potato Mode at `800x600`. See [docs/ANALYSIS.md](docs/ANALYSIS.md).
+- **Phase 3 (Graphics, Text, Camera, Big Cities & QoL):** dedicated triple-buffered Metal GPU thread, GPU `.fbf` HiDPI text, Modern Camera, native macOS menu bar / Settings / Spaces fullscreen, and `512–1024` Big Cities plus simulation QoL through `98` fail-closed post-lift hooks. See [Phase 3 Features & Controls](#phase-3-features--controls).
+
+## Phase 3 Features & Controls
+
+- **Presenter:** a dedicated GPU thread (`sc3k-gpu`) presents from a mailbox triple buffer through a 3-slot `dispatch_semaphore_t` ring; `--no-gpu-thread` presents from the main loop instead.
+- **Scaling (`SC3K_SCALE_MODE`, menu bar or Settings):** `sharp` (default: Sharp-Bilinear + CAS), `integer`, `nearest`, `linear`, `metalfx` (`MTLFXSpatialScaler`).
+- **Text:** the game's `.fbf` glyphs are re-rendered by an instanced Metal glyph pass at drawable resolution (`--no-gpu-glyphs` to disable); the layer is tagged `kCGColorSpaceSRGB` so ColorSync maps output to the display.
+- **Fullscreen:** native Spaces fullscreen with `Cmd+Return`, `Alt+Return`, or `F11` (no display mode switch).
+- **Settings:** native macOS menu bar and a `Cmd+,` Settings panel; changes apply live and persist to `sc3k_native_settings.ini` in the user dir.
+- **Modern Camera (clean-room):** `W`/`A`/`S`/`D` pan, `Q`/`E` rotate, middle-mouse (`M3`) drag, smooth wheel / trackpad zoom. Disabled while an edit box has focus so typing stays typing; every held key, the `M3` drag, and the wheel fraction are released on focus loss, minimise, or hide.
+- **Big Cities & QoL:** `512`–`1024` maps, simulation-while-scrolling, clock rate, siren and land-value fixes, applied by `tools/sc3k_hooks.py` (`98` fail-closed hooks in `17` lifted shards; `run_lift.py` applies them, `--verify` refuses a partial set).
+- **App icon:** `assets/TeTaone3000.icns` (original artwork), rebuilt from a PNG with `bash tools/make_icns.sh <input.png> assets/TeTaone3000.icns`.
 
 ## Prerequisites
 
@@ -52,6 +65,7 @@ python3 tools/ppm_to_png.py --grid work/user/frames/sheet.png work/user/frames/*
 ```sh
 bash src/runtime/test_config.sh
 bash src/runtime/test_multidll.sh
+bash src/runtime/test_mods.sh          # engine mods, GPU glyphs, Modern Camera; verifies + compiles hooked shards
 bash src/host/test_host.sh
 MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=assert bash src/metal/test_metal.sh
 HLE_MEM_BASE=0x100000000000ull bash third_party/pcrecomp/runtime/win32hle/build_selftests.sh
@@ -68,13 +82,17 @@ otool -L work/build/TeTaone3000.app/Contents/MacOS/TeTaone3000
 
 # IP / asset hygiene audit (must report CLEAN before every commit)
 python3 third_party/pcrecomp/tools/audit_repo.py .
+
+# Every engine hook applied to work/lifted/
+python3 tools/sc3k_hooks.py --verify
 ```
 
 ## Documentation & Skills
 
 - [AGENTS.md](AGENTS.md) — hard architectural rules, local paths, runtime knobs, and agent/model routing policy
 - [docs/EXPLORATION.md](docs/EXPLORATION.md) — Phase 0 feasibility verdict, binary census, smoke-lift proof, and phased roadmap
-- [docs/ANALYSIS.md](docs/ANALYSIS.md) — verified Phase 1–2 lift, EH, bridge, presenter, and Main Menu results
-- [docs/DECISIONS.md](docs/DECISIONS.md) — Architecture Decision Records (`ADR-001`–`ADR-014`)
+- [docs/ANALYSIS.md](docs/ANALYSIS.md) — verified Phase 1–3 lift, EH, bridge, presenter, Main Menu, and Phase 3 hook/test results
+- [docs/DECISIONS.md](docs/DECISIONS.md) — Architecture Decision Records (`ADR-001`–`ADR-018`)
+- [LICENSE](LICENSE) — GNU GPLv3 for first-party code; [THIRD_PARTY.md](THIRD_PARTY.md) — vendored MIT code and clean-room references
 - [.agents/skills/cpp-lean/SKILL.md](.agents/skills/cpp-lean/SKILL.md) — lean C11/C++17/ObjC++ and proven-by-code standards
 - [.agents/skills/potato-mode/SKILL.md](.agents/skills/potato-mode/SKILL.md) — low-spec Apple Silicon & large-city performance workflow

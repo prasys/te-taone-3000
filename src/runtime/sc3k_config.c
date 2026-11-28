@@ -11,7 +11,7 @@
 #include "sc3k_config.h"
 
 static const char *const k_preset[] = {"custom", "potato", "balanced", "quality", NULL};
-static const char *const k_scale[] = {"nearest", "linear", "metalfx", NULL};
+static const char *const k_scale[] = {"nearest", "linear", "metalfx", "sharp", "integer", NULL};
 static const char *const k_retina[] = {"auto", "1x", "2x", NULL};
 
 static int lookup(const char *const *tab, const char *s) {
@@ -51,6 +51,8 @@ int sc3k_config_parse_scale_mode(const char *s) {
     if (v >= 0 || !s) return v;
     if (!strcasecmp(s, "fx") || !strcasecmp(s, "spatial")) return SC3K_SCALE_METALFX;
     if (!strcasecmp(s, "smooth")) return SC3K_SCALE_LINEAR;
+    if (!strcasecmp(s, "sharp-bilinear") || !strcasecmp(s, "cas")) return SC3K_SCALE_SHARP;
+    if (!strcasecmp(s, "int") || !strcasecmp(s, "pixel")) return SC3K_SCALE_INTEGER;
     return -1;
 }
 
@@ -113,10 +115,19 @@ static int parse_float(const char *s, float lo, float hi, float *out) {
     return 1;
 }
 
+int sc3k_config_snap_map_size(int size) {
+    if (size <= 384) return 256;
+    if (size <= 575) return 512;
+    if (size <= 703) return 640;
+    if (size <= 831) return 768;
+    if (size <= 959) return 896;
+    return 1024;
+}
+
 void sc3k_config_defaults(sc3k_config_t *cfg) {
     if (!cfg) return;
     memset(cfg, 0, sizeof *cfg);
-    cfg->scale_mode = SC3K_SCALE_NEAREST;
+    cfg->scale_mode = SC3K_SCALE_SHARP;
     cfg->retina_scale = SC3K_RETINA_AUTO;
     cfg->fps_cap = 60;
     cfg->hud_scale = 0.0f;
@@ -129,6 +140,24 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->permissive = 0;
     cfg->start_w = 1024;
     cfg->start_h = 768;
+    cfg->fullscreen = 0;
+    cfg->sharpness = 0.55f;
+    cfg->gpu_glyphs = 1;
+    cfg->gpu_thread = 1;
+    cfg->modern_camera = 1;
+    cfg->camera_scroll_speed = 24.0f;
+    cfg->camera_drag_divisor = 3;
+    cfg->camera_drag_deadzone = 4.0f;
+    cfg->camera_overscroll = 75;
+    cfg->camera_edge_slide = 1;
+    cfg->camera_arrows_keep = 1;
+    cfg->big_city_enabled = 1;
+    cfg->big_city_size = 512;
+    cfg->sim_run_while_scrolling = 1;
+    cfg->sim_clock_ms = 50;
+    cfg->sim_siren_fix = 1;
+    cfg->sim_lv_wrap_fix = 1;
+    cfg->sim_no_churn = 0;
 }
 
 void sc3k_config_apply_preset(sc3k_config_t *cfg, sc3k_preset_t preset) {
@@ -143,7 +172,7 @@ void sc3k_config_apply_preset(sc3k_config_t *cfg, sc3k_preset_t preset) {
         cfg->start_h = 600;
         break;
     case SC3K_PRESET_BALANCED:
-        cfg->scale_mode = SC3K_SCALE_NEAREST;
+        cfg->scale_mode = SC3K_SCALE_SHARP;
         cfg->retina_scale = SC3K_RETINA_AUTO;
         cfg->fps_cap = 60;
         cfg->potato = 0;
@@ -193,7 +222,7 @@ sc3k_config_t *sc3k_config_global(void) {
     return &g_cfg;
 }
 
-enum { SEC_NONE, SEC_GRAPHICS, SEC_AUDIO, SEC_RUNTIME, SEC_DIAGNOSTICS };
+enum { SEC_NONE, SEC_GRAPHICS, SEC_CAMERA, SEC_MODS, SEC_AUDIO, SEC_RUNTIME, SEC_DIAGNOSTICS };
 
 static void set_hud_scale(sc3k_config_t *cfg, const char *v) {
     float f;
@@ -225,6 +254,57 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
             if (parse_int(v, 320, 8192, &i)) cfg->start_w = i;
         } else if (!strcasecmp(key, "start_h") || !strcasecmp(key, "height")) {
             if (parse_int(v, 240, 8192, &i)) cfg->start_h = i;
+        } else if (!strcasecmp(key, "fullscreen")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->fullscreen = i;
+        } else if (!strcasecmp(key, "sharpness")) {
+            if (parse_float(v, 0.0f, 1.0f, &f)) cfg->sharpness = f;
+        } else if (!strcasecmp(key, "gpu_glyphs")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->gpu_glyphs = i;
+        } else if (!strcasecmp(key, "gpu_thread")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->gpu_thread = i;
+        }
+    } else if (sec == SEC_CAMERA) {
+        if (!strcasecmp(key, "modern_camera")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->modern_camera = i;
+        } else if (!strcasecmp(key, "scroll_speed")) {
+            if (parse_float(v, 4.0f, 128.0f, &f)) cfg->camera_scroll_speed = f;
+        } else if (!strcasecmp(key, "drag_divisor")) {
+            if (parse_int(v, 1, 16, &i)) cfg->camera_drag_divisor = i;
+        } else if (!strcasecmp(key, "drag_deadzone")) {
+            if (parse_float(v, 0.0f, 40.0f, &f)) cfg->camera_drag_deadzone = f;
+        } else if (!strcasecmp(key, "overscroll")) {
+            if (parse_int(v, 50, 95, &i)) cfg->camera_overscroll = i;
+        } else if (!strcasecmp(key, "edge_slide")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->camera_edge_slide = i;
+        } else if (!strcasecmp(key, "arrows_keep")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->camera_arrows_keep = i;
+        }
+    } else if (sec == SEC_MODS) {
+        if (!strcasecmp(key, "big_city_enabled")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->big_city_enabled = i;
+        } else if (!strcasecmp(key, "big_city_size")) {
+            if (parse_int(v, 0, 65536, &i)) cfg->big_city_size = sc3k_config_snap_map_size(i);
+        } else if (!strcasecmp(key, "sim_run_while_scrolling")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->sim_run_while_scrolling = i;
+        } else if (!strcasecmp(key, "sim_clock_ms")) {
+            if (parse_int(v, 0, 1000, &i)) cfg->sim_clock_ms = i;
+        } else if (!strcasecmp(key, "sim_siren_fix")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->sim_siren_fix = i;
+        } else if (!strcasecmp(key, "sim_lv_wrap_fix")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->sim_lv_wrap_fix = i;
+        } else if (!strcasecmp(key, "sim_no_churn")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->sim_no_churn = i;
         }
     } else if (sec == SEC_AUDIO) {
         if (!strcasecmp(key, "enabled") || !strcasecmp(key, "audio")) {
@@ -270,6 +350,8 @@ static char *trim(char *s) {
 
 static int section_of(const char *s) {
     if (!strcasecmp(s, "graphics")) return SEC_GRAPHICS;
+    if (!strcasecmp(s, "camera")) return SEC_CAMERA;
+    if (!strcasecmp(s, "mods")) return SEC_MODS;
     if (!strcasecmp(s, "audio")) return SEC_AUDIO;
     if (!strcasecmp(s, "runtime")) return SEC_RUNTIME;
     if (!strcasecmp(s, "diagnostics")) return SEC_DIAGNOSTICS;
@@ -331,6 +413,28 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                       "hud_scale = %.2f\n"
                       "start_w = %d\n"
                       "start_h = %d\n"
+                      "fullscreen = %d\n"
+                      "sharpness = %.3f\n"
+                      "gpu_glyphs = %d\n"
+                      "gpu_thread = %d\n"
+                      "\n"
+                      "[camera]\n"
+                      "modern_camera = %d\n"
+                      "scroll_speed = %.2f\n"
+                      "drag_divisor = %d\n"
+                      "drag_deadzone = %.2f\n"
+                      "overscroll = %d\n"
+                      "edge_slide = %d\n"
+                      "arrows_keep = %d\n"
+                      "\n"
+                      "[mods]\n"
+                      "big_city_enabled = %d\n"
+                      "big_city_size = %d\n"
+                      "sim_run_while_scrolling = %d\n"
+                      "sim_clock_ms = %d\n"
+                      "sim_siren_fix = %d\n"
+                      "sim_lv_wrap_fix = %d\n"
+                      "sim_no_churn = %d\n"
                       "\n"
                       "[audio]\n"
                       "enabled = %d\n"
@@ -347,7 +451,13 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                       "dump_frames = %s\n"
                       "dump_dir = %s\n",
                       sc3k_config_scale_mode_name(cfg->scale_mode), retina_name(cfg->retina_scale), cfg->fps_cap,
-                      (double)cfg->hud_scale, cfg->start_w, cfg->start_h, cfg->audio_enabled ? 1 : 0,
+                      (double)cfg->hud_scale, cfg->start_w, cfg->start_h, cfg->fullscreen ? 1 : 0,
+                      (double)cfg->sharpness, cfg->gpu_glyphs ? 1 : 0, cfg->gpu_thread ? 1 : 0,
+                      cfg->modern_camera ? 1 : 0, (double)cfg->camera_scroll_speed, cfg->camera_drag_divisor,
+                      (double)cfg->camera_drag_deadzone, cfg->camera_overscroll, cfg->camera_edge_slide ? 1 : 0,
+                      cfg->camera_arrows_keep ? 1 : 0, cfg->big_city_enabled ? 1 : 0, cfg->big_city_size,
+                      cfg->sim_run_while_scrolling ? 1 : 0, cfg->sim_clock_ms, cfg->sim_siren_fix ? 1 : 0,
+                      cfg->sim_lv_wrap_fix ? 1 : 0, cfg->sim_no_churn ? 1 : 0, cfg->audio_enabled ? 1 : 0,
                       (double)cfg->audio_volume, cfg->potato ? 1 : 0, cfg->skip_intro ? 1 : 0, cfg->headless ? 1 : 0,
                       cfg->perf_hud ? 1 : 0, cfg->permissive ? 1 : 0, cfg->dump_frames, cfg->dump_dir) < 0;
     if (fflush(f) != 0) bad = 1;
@@ -385,6 +495,24 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         int sec;
         const char *key;
     } knobs[] = {
+        {"SC3K_FULLSCREEN", SEC_GRAPHICS, "fullscreen"},
+        {"SC3K_SHARPNESS", SEC_GRAPHICS, "sharpness"},
+        {"SC3K_GPU_GLYPHS", SEC_GRAPHICS, "gpu_glyphs"},
+        {"SC3K_GPU_THREAD", SEC_GRAPHICS, "gpu_thread"},
+        {"SC3K_MODERN_CAMERA", SEC_CAMERA, "modern_camera"},
+        {"SC3K_CAMERA_SPEED", SEC_CAMERA, "scroll_speed"},
+        {"SC3K_CAMERA_DRAG_DIV", SEC_CAMERA, "drag_divisor"},
+        {"SC3K_CAMERA_DEADZONE", SEC_CAMERA, "drag_deadzone"},
+        {"SC3K_OVERSCROLL", SEC_CAMERA, "overscroll"},
+        {"SC3K_EDGE_SLIDE", SEC_CAMERA, "edge_slide"},
+        {"SC3K_ARROWS_KEEP", SEC_CAMERA, "arrows_keep"},
+        {"SC3K_BIG_CITY", SEC_MODS, "big_city_enabled"},
+        {"SC3K_MAP_SIZE", SEC_MODS, "big_city_size"},
+        {"SC3K_SIM_SCROLL", SEC_MODS, "sim_run_while_scrolling"},
+        {"SC3K_SIM_CLOCK_MS", SEC_MODS, "sim_clock_ms"},
+        {"SC3K_SIREN_FIX", SEC_MODS, "sim_siren_fix"},
+        {"SC3K_LV_FIX", SEC_MODS, "sim_lv_wrap_fix"},
+        {"SC3K_NO_CHURN", SEC_MODS, "sim_no_churn"},
         {"SC3K_SCALE_MODE", SEC_GRAPHICS, "scale_mode"},
         {"SC3K_RETINA_SCALE", SEC_GRAPHICS, "retina_scale"},
         {"SC3K_FPS_CAP", SEC_GRAPHICS, "fps_cap"},

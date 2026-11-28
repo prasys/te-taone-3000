@@ -78,6 +78,7 @@ void     hle_mem_init(void);                            /* map the guest block; 
 uint32_t hle_vm_reserve(uint32_t va, uint32_t size);
 void     hle_vm_release(uint32_t va, uint32_t size);
 void     hle_vm_zero(uint32_t va, uint32_t size);       /* decommit: reads as zero again */
+uint32_t hle_vm_readable_bytes(uint32_t va);           /* contiguous reserved bytes from va, 0 if none */
 /* The heap every Heap/Local/Global block comes from: a 16-byte header before
  * each block holds its size. */
 void    *hle_heap_alloc(uint32_t n, int zero);
@@ -373,6 +374,12 @@ extern const win32hle_shim win32hle_dinput[];         /* DirectInput: the system
 int  hle_dd_frame(const uint8_t **px, int *w, int *h, int *pitch, int *bpp, const uint32_t **palette, unsigned *seq);
 void hle_dd_mode(int *w, int *h, int *bpp);
 extern void (*hle_dd_primary_hook)(void);            /* the primary's pixels or palette changed (a blit, an Unlock, a Flip) */
+/* After each Blt/BltFast (is_fill 0) or colour fill (is_fill 1, src_surf 0): the surface objects and the
+ * unclipped rects, so a host can follow what was copied where (text records, an HD layer). */
+extern void (*hle_dd_glyph_blt_hook)(uint32_t dst_surf, int dl, int dt, int dr, int db,
+                                     uint32_t src_surf, int sl, int st, int sr, int sb,
+                                     int keyed, int is_fill);
+uint32_t hle_dd_primary_surface_va(void);            /* the primary surface object, 0 if none */
 int  hle_dd_flipping(void);                          /* 1 inside that hook for a Flip: a frame to show, each one */
 int  hle_dd_surface_pixels(uint32_t obj, uint8_t **px, int *w, int *h, int *pitch, int *bpp);   /* 0: not a surface */
 void hle_dsound_set_master(float gain);              /* 0 mutes */

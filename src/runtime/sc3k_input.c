@@ -1,6 +1,7 @@
 /* Queues SDL3 input events on thread 0 and drains them into win32hle on the guest thread, so thread 0
  * never takes the machine lock (avoids deadlocking against synchronous main-thread cursor/window calls). */
 #include "sc3k_config.h"
+#include "sc3k_mods.h"
 #include "sc3k_runtime.h"
 #include "win32hle.h"
 
@@ -12,10 +13,26 @@
 enum {
     EV_NONE = 0,
     EV_KEY,
+    EV_CAMKEY,
+    EV_TAP,
     EV_MOUSE,
     EV_WHEEL,
     EV_QUIT,
+    EV_RESET,
 };
+
+/* Modern Camera: W A S D pan as the arrows, Q / E rotate as PageUp / PageDown, unless an edit box has focus. */
+typedef struct {
+    SDL_Scancode sc;
+    uint32_t vk, scan;
+} cam_key_t;
+static const cam_key_t k_cam_keys[] = {
+    {SDL_SCANCODE_W, 0x26, 0x48}, {SDL_SCANCODE_A, 0x25, 0x4B}, {SDL_SCANCODE_S, 0x28, 0x50},
+    {SDL_SCANCODE_D, 0x27, 0x4D}, {SDL_SCANCODE_Q, 0x21, 0x49}, {SDL_SCANCODE_E, 0x22, 0x51},
+};
+#define CAM_KEYS ((int)(sizeof k_cam_keys / sizeof k_cam_keys[0]))
+#define VK_ADD_KEY 0x6Bu
+#define VK_SUBTRACT_KEY 0x6Du
 
 #define EVQ_CAP 512
 
@@ -35,6 +52,9 @@ static void q_push_ev(int kind, int a, int b, uint32_t u) {
         g_evq[g_tail] = (sc3k_in_ev_t){kind, a, b, u};
         g_tail = (g_tail + 1) % EVQ_CAP;
         g_count++;
+    } else if (kind == EV_RESET) {
+        /* a dropped reset would leave keys stuck down; losing the newest event instead is harmless */
+        g_evq[(g_tail + EVQ_CAP - 1) % EVQ_CAP] = (sc3k_in_ev_t){kind, a, b, u};
     }
     pthread_mutex_unlock(&g_in_mx);
 }
@@ -248,8 +268,14 @@ static void map_mouse_xy(SDL_WindowID wid, float wx, float wy, int *gx, int *gy)
         gh = cfg && cfg->start_h > 0 ? cfg->start_h : 768;
     }
     SDL_Window *win = wid ? SDL_GetWindowFromID(wid) : NULL;
-    int ww = 0, wh = 0;
-    if (!win || !SDL_GetWindowSize(win, &ww, &wh) || ww <= 0 || wh <= 0) {
+    int ww = 0, wh = 0, vx = 0, vy = 0, vw = 0, vh = 0, dw = 0, dh = 0;
+    const int have_win = win && SDL_GetWindowSize(win, &ww, &wh) && ww > 0 && wh > 0;
+    if (have_win && sc3k_host_get_viewport(&vx, &vy, &vw, &vh, &dw, &dh) && vw > 0 && vh > 0 && dw > 0 && dh > 0) {
+        /* the viewport is in drawable pixels; SDL hands the mouse in window points */
+        const float sx = (float)ww / (float)dw, sy = (float)wh / (float)dh;
+        *gx = (int)((wx - (float)vx * sx) * (float)gw / ((float)vw * sx));
+        *gy = (int)((wy - (float)vy * sy) * (float)gh / ((float)vh * sy));
+    } else if (!have_win) {
         *gx = (int)wx;
         *gy = (int)wy;
     } else {
@@ -268,6 +294,21 @@ static void map_mouse_xy(SDL_WindowID wid, float wx, float wy, int *gx, int *gy)
     if (*gy >= gh) *gy = gh - 1;
 }
 
+static int modern_camera(void) {
+    const sc3k_config_t *cfg = sc3k_config_global();
+    return cfg && cfg->modern_camera;
+}
+
+static int cam_key_index(SDL_Scancode sc) {
+    for (int i = 0; i < CAM_KEYS; i++)
+        if (k_cam_keys[i].sc == sc) return i;
+    return -1;
+}
+
+static int g_m3_dragging;
+static float g_wheel_acc;
+static int g_last_gx, g_last_gy;
+
 void sc3k_input_handle_sdl_event(const void *sdl_event) {
     const SDL_Event *ev = (const SDL_Event *)sdl_event;
     if (!ev) return;
@@ -280,12 +321,18 @@ void sc3k_input_handle_sdl_event(const void *sdl_event) {
         if (ev->type == SDL_EVENT_KEY_DOWN && ev->key.repeat) break;
         uint32_t vk = 0, scan = 0;
         map_scancode(ev->key.scancode, &vk, &scan);
-        if (vk) q_push_ev(EV_KEY, ev->type == SDL_EVENT_KEY_DOWN ? 1 : 0, (int)scan, vk);
+        const int down = ev->type == SDL_EVENT_KEY_DOWN, ck = cam_key_index(ev->key.scancode);
+        /* the guest decides letter or camera key: only it can see whether an edit box has focus */
+        if (ck >= 0)
+            q_push_ev(EV_CAMKEY, down, ck, 0);
+        else if (vk)
+            q_push_ev(EV_KEY, down, (int)scan, vk);
         break;
     }
     case SDL_EVENT_MOUSE_MOTION: {
         int gx = 0, gy = 0;
         map_mouse_xy(ev->motion.windowID, ev->motion.x, ev->motion.y, &gx, &gy);
+        g_last_gx = gx, g_last_gy = gy;
         q_push_ev(EV_MOUSE, gx, gy, 0x0200u);
         break;
     }
@@ -297,11 +344,16 @@ void sc3k_input_handle_sdl_event(const void *sdl_event) {
             msg = down ? 0x0201u : 0x0202u;
         else if (ev->button.button == SDL_BUTTON_RIGHT)
             msg = down ? 0x0204u : 0x0205u;
-        else if (ev->button.button == SDL_BUTTON_MIDDLE)
+        else if (ev->button.button == SDL_BUTTON_MIDDLE && (modern_camera() || g_m3_dragging)) {
+            if (down == g_m3_dragging) break;
+            g_m3_dragging = down;
+            msg = down ? 0x0204u : 0x0205u;
+        } else if (ev->button.button == SDL_BUTTON_MIDDLE)
             msg = down ? 0x0207u : 0x0208u;
         if (!msg) break;
         int gx = 0, gy = 0;
         map_mouse_xy(ev->button.windowID, ev->button.x, ev->button.y, &gx, &gy);
+        g_last_gx = gx, g_last_gy = gy;
         q_push_ev(EV_MOUSE, gx, gy, msg);
         break;
     }
@@ -310,11 +362,76 @@ void sc3k_input_handle_sdl_event(const void *sdl_event) {
         if (ev->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) y = -y;
         int delta = (int)(y * 120.0f);
         if (delta) q_push_ev(EV_WHEEL, delta, 0, 0);
+        if (!modern_camera()) {
+            g_wheel_acc = 0.0f;
+            break;
+        }
+        /* trackpads send fractions: integrate them so each whole notch is one zoom step */
+        g_wheel_acc += y;
+        const int steps = (int)g_wheel_acc;
+        g_wheel_acc -= (float)steps;
+        for (int k = 0; k < steps; k++)
+            q_push_ev(EV_TAP, 0x4E, 0, VK_ADD_KEY);
+        for (int k = 0; k > steps; k--)
+            q_push_ev(EV_TAP, 0x4A, 0, VK_SUBTRACT_KEY);
         break;
     }
+    /* releases never arrive once the window loses focus, so drop every held key, button and wheel fraction */
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+    case SDL_EVENT_WINDOW_MINIMIZED:
+    case SDL_EVENT_WINDOW_HIDDEN:
+        g_wheel_acc = 0.0f;
+        if (g_m3_dragging) {
+            g_m3_dragging = 0;
+            q_push_ev(EV_MOUSE, g_last_gx, g_last_gy, 0x0205u);
+        }
+        q_push_ev(EV_RESET, 0, 0, 0);
+        break;
     default:
         break;
     }
+}
+
+/* Guest thread: the virtual key each camera key's press was sent as, so its release always matches. */
+static uint32_t g_cam_sent[CAM_KEYS];
+/* Guest thread: scan code | 0x10000 of every plain key held down (bit 16 keeps scan 0 distinguishable). */
+static uint32_t g_key_down_scan[256];
+
+static void release_cam_keys(void) {
+    for (int i = 0; i < CAM_KEYS; i++)
+        if (g_cam_sent[i] && g_cam_sent[i] != 1u) {
+            hle_input_key(0, g_cam_sent[i], k_cam_keys[i].scan);
+            g_cam_sent[i] = 0;
+        }
+}
+
+static void cam_key(int down, int idx, int camera) {
+    uint32_t letter_vk = 0, letter_scan = 0;
+    map_scancode(k_cam_keys[idx].sc, &letter_vk, &letter_scan);
+    if (!down) {
+        const uint32_t sent = g_cam_sent[idx];
+        g_cam_sent[idx] = 0;
+        if (sent > 1u) hle_input_key(0, sent, k_cam_keys[idx].scan);
+        if (sent == 1u) hle_input_key(0, letter_vk, letter_scan);
+        return;
+    }
+    if (camera) {
+        g_cam_sent[idx] = k_cam_keys[idx].vk;
+        hle_input_key(1, k_cam_keys[idx].vk, k_cam_keys[idx].scan);
+    } else {
+        g_cam_sent[idx] = 1u;
+        hle_input_key(1, letter_vk, letter_scan);
+    }
+}
+
+static void release_all_keys(void) {
+    for (int i = 0; i < CAM_KEYS; i++)
+        if (g_cam_sent[i]) cam_key(0, i, 0);
+    for (uint32_t vk = 0; vk < 256u; vk++)
+        if (g_key_down_scan[vk]) {
+            hle_input_key(0, vk, g_key_down_scan[vk] & 0xFFFFu);
+            g_key_down_scan[vk] = 0;
+        }
 }
 
 static void flush_guest_input(void) {
@@ -328,10 +445,21 @@ static void flush_guest_input(void) {
     }
     pthread_mutex_unlock(&g_in_mx);
 
+    const int camera = modern_camera() && !sc3k_mods_text_field_focused();
+    if (!camera) release_cam_keys();
     for (int i = 0; i < n; i++) {
         switch (local[i].kind) {
         case EV_KEY:
+            if (local[i].u < 256u) g_key_down_scan[local[i].u] = local[i].a ? (uint32_t)local[i].b | 0x10000u : 0u;
             hle_input_key(local[i].a, local[i].u, (uint32_t)local[i].b);
+            break;
+        case EV_CAMKEY:
+            cam_key(local[i].a, local[i].b, camera);
+            break;
+        case EV_TAP:
+            if (!camera) break;
+            hle_input_key(1, local[i].u, (uint32_t)local[i].a);
+            hle_input_key(0, local[i].u, (uint32_t)local[i].a);
             break;
         case EV_MOUSE:
             hle_input_mouse(local[i].u, local[i].a, local[i].b);
@@ -341,6 +469,9 @@ static void flush_guest_input(void) {
             break;
         case EV_QUIT:
             hle_post_message(0, 0x0012u, 0, 0);
+            break;
+        case EV_RESET:
+            release_all_keys();
             break;
         default:
             break;

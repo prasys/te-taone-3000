@@ -99,6 +99,14 @@ void hle_vm_release(uint32_t va, uint32_t size) {
     pthread_mutex_unlock(&g_res_lock);
 }
 void hle_vm_zero(uint32_t va, uint32_t size) { memset((void *)(uintptr_t)va, 0, size); }
+uint32_t hle_vm_readable_bytes(uint32_t va) {
+    uint32_t r = 0;
+    pthread_mutex_lock(&g_res_lock);
+    for (int i = 0; i < g_nres; i++)
+        if (g_res[i].lo <= va && va < g_res[i].hi) { r = g_res[i].hi - va; break; }
+    pthread_mutex_unlock(&g_res_lock);
+    return r;
+}
 
 #else
 void hle_mem_init(void) {}
@@ -112,6 +120,8 @@ uint32_t hle_vm_reserve(uint32_t va, uint32_t size) {
 }
 void hle_vm_release(uint32_t va, uint32_t size) { munmap((void *)(uintptr_t)va, size); }
 void hle_vm_zero(uint32_t va, uint32_t size)    { madvise((void *)(uintptr_t)va, size, MADV_DONTNEED); }
+/* The flat host keeps no table: everything above page zero is taken as readable. */
+uint32_t hle_vm_readable_bytes(uint32_t va) { return va >= 0x10000u ? 0xFFFFFFFFu - va : 0u; }
 #endif /* !__EMSCRIPTEN__ */
 
 void *hle_heap_alloc(uint32_t n, int zero) {
@@ -262,6 +272,22 @@ void hle_vm_release(uint32_t va, uint32_t size) {
     pthread_mutex_lock(&g_mem_lock);
     vm_release_locked(va);
     pthread_mutex_unlock(&g_mem_lock);
+}
+
+/* Contiguous reserved bytes from va (0: not reserved), adjacent reservations
+ * counted as one run. */
+uint32_t hle_vm_readable_bytes(uint32_t va) {
+    uint64_t hi = 0;
+    pthread_mutex_lock(&g_mem_lock);
+    for (int i = 0; i < g_nrng; i++) {
+        if (g_rng[i].lo > va || (uint64_t)va >= g_rng[i].hi) continue;
+        hi = g_rng[i].hi;
+        while (i + 1 < g_nrng && g_rng[i + 1].lo == hi) hi = g_rng[++i].hi;
+        break;
+    }
+    pthread_mutex_unlock(&g_mem_lock);
+    if (!hi) return 0;
+    return hi - (uint64_t)va > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)(hi - (uint64_t)va);
 }
 
 /* Decommit: the range reads as zero when touched again. Whole host pages are

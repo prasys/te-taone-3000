@@ -62,3 +62,36 @@ Verified headless captures:
 
 - `1024x768`: title splash `39.03%` non-black, Main Menu `60.93%` non-black with `1297` distinct colours.
 - Potato `800x600`: `99.82%` non-black.
+
+## 6. Phase 3: Graphics Thread, Text Sharpening, Modern Camera, Big Cities & QoL
+
+### Presenter & text
+
+- **GPU thread:** `sc3k_ddraw_bridge.c` hands frames to a dedicated `sc3k-gpu` pthread through a mailbox triple buffer. The guest thread diffs the primary into staging under the machine lock and swaps slots, and the GPU thread presents without holding the bridge lock. `sc3k_metal.mm` bounds frames in flight with a 3-slot (`kRing = 3`) `dispatch_semaphore_t` ring and `maximumDrawableCount = 3`. `--no-gpu-thread` falls back to presenting from the main loop.
+- **Scaling:** `SC3K_SCALE_MODE=sharp` (default; Sharp-Bilinear + a CAS sharpening pass), `integer`, `nearest`, `linear`, `metalfx`.
+- **Colour:** `CAMetalLayer.colorspace = kCGColorSpaceSRGB`, so ColorSync maps output to the display.
+- **GPU glyphs:** `sc3k_glyphs.c` records every `GZServiceD` `DrawGlyph` against its DirectDraw surface and follows the records through 1:1 `Blt`/`BltFast` copies (including the ticker's self-scroll). Opaque blits and fills trim or drop them. The primary's records go to an instanced Metal glyph pass (`sc3k_glyph_vs`) that samples the registered `8bpp` `.fbf` sheets at drawable resolution. One mutex (`g_glyph_mx`, ordered before the bridge lock) guards all glyph state. A live Settings change re-sends the primary from thread 0 using the primary VA latched by the guest thread, so thread 0 never reads guest memory or calls `ddraw.c`. `selftest_mods` stresses this from two threads, and a ThreadSanitizer build (without `RECOMP_MEM_BASE`, whose fixed block collides with TSan's shadow) reports `0` races. Removing the lock gives `8` race reports.
+
+### Post-lift hooks (`tools/sc3k_hooks.py`)
+
+- `98` fail-closed hooks in `17` lifted shards of `11` modules: `SIMSPR.DLL` `62`, `SIMDIRT.DLL` `17`, `SIMCITY.DLL` `5`, `SIMECO.DLL` `3`, `GZResourceD.dll` / `SIMRCI.DLL` / `SIMUTIL.DLL` / `STRTSIM.DLL` `2` each, `SIMINIT.DLL` / `SIMUI.DLL` / `GZServiceD.dll` `1` each.
+- `SIMSPR` includes `43` `anchor16` hooks (`4` write sites plus `39` read sites), which together widen exactly the `48` byte reads that `ANCHOR_READ_COUNT` enforces.
+- `run_lift.py` applies the hooks to fresh shards. `python3 tools/sc3k_hooks.py --verify` fails unless every hook is present, and any instruction that no longer matches aborts the run instead of being skipped.
+- Covered areas: Big Cities `512`–`1024` (terrain depth / river / Z clamp, `QFS24` RefPack sizes past `16 MB`, `TRAVERSE` and `ECOCURSOR` full-coordinate iteration, power/water flood caps, registry `std::list` `O(1)` find, `11`-bit sprite journal), camera feel (drag divisor, overscroll and edge slide, arrows kept while dragging), simulation QoL (run while scrolling, clock rate, siren rate, land-value wrap, no-churn), and the GPU glyph `DrawGlyph` tap.
+
+### Guest-data hardening
+
+- **`QFS24`:** `hle_vm_readable_bytes(va)` (`guest_mem.c`) returns the contiguous reserved run at `va`. The RefPack walk checks the `0x10FB`/`0x11FB` magic, never reads past that run (input capped at `64 MB`), caps output at `256 MB`, and needs a stop opcode. Anything else keeps the game's declared size.
+- **`TRAVERSE` / `ECOCURSOR`:** extents are computed in 64 bits and rejected above `4096` per side (`MOD_MAX_GRID_DIM`) or `4 Mi` cells (`MOD_MAX_ECO_CELLS`), and for negative or inverted coordinates. A corrupt game list (`vec == 0`, `end < vec`, unreadable) is treated as not shuffled and is never read.
+- **Focus loss:** on `SDL_EVENT_WINDOW_FOCUS_LOST` / `MINIMIZED` / `HIDDEN`, `sc3k_input.c` ends an `M3` drag (`WM_RBUTTONUP`), drops the wheel fraction, and queues `EV_RESET`. If the queue is full, `EV_RESET` overwrites the newest event. The guest thread then releases every held camera, letter, and plain key.
+
+### Verified test counts (this tree)
+
+| Suite | Result |
+| --- | --- |
+| `bash src/runtime/test_config.sh` | `219` passed, `0` failed |
+| `bash src/runtime/test_multidll.sh` | `231` passed, `0` failed |
+| `bash src/runtime/test_mods.sh` | `127` passed, `0` failed; `98` hooks verified in `17` shards; `17/17` hooked shards compile for `arm64` |
+| `bash src/host/test_host.sh` | `86` passed, `0` failed |
+| `MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=assert bash src/metal/test_metal.sh` | offline MSL compile OK; `166` passed, `0` failed |
+| `HLE_MEM_BASE=0x100000000000ull bash .../win32hle/build_selftests.sh` | `15/15` selftests `ok` |

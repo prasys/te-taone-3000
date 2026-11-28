@@ -32,6 +32,17 @@ const char *sc3k_user_dir(void);
 void sc3k_input_handle_sdl_event(const void *sdl_event);
 void sc3k_host_set_cursor_argb(const uint32_t *argb, int w, int h, int hot_x, int hot_y);
 void sc3k_host_set_default_cursor(void);
+void sc3k_host_toggle_fullscreen(void);
+void sc3k_host_set_fullscreen(int on);
+int sc3k_host_is_fullscreen(void);
+void sc3k_host_open_settings(void);
+int sc3k_host_get_viewport(int *vx, int *vy, int *vw, int *vh, int *draw_w, int *draw_h);
+void sc3k_host_apply_live_settings(void);
+
+/* Native macOS AppKit Menu Bar + Cmd+, Settings panel (src/host/sc3k_macos_ui.mm) */
+void sc3k_macos_ui_install(void);
+void sc3k_macos_ui_open_settings(void);
+void sc3k_macos_ui_sync(void);
 
 /* Audio mixer tick (optional lock-free feeder from guest thread) */
 void sc3k_audio_shutdown(void);

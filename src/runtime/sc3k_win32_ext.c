@@ -856,10 +856,17 @@ static const win32hle_shim g_cursor_ovr[] = {
 static char g_cmdline[256];
 
 /* Seed GOG install registry entries and -r<W>x<H> cmdline so SC3U 2.0.949 does not call SetDisplayMode(0, 0, 16). */
+/* SC3U takes any -r<W>x<H> (4:3, 16:10, 16:9, HiDPI): unset means its 1024x768, anything else is kept
+ * between its 640x480 floor and 8K. */
+static int clamp_res(int v, int lo, int hi, int dflt) {
+    if (v <= 0) return dflt;
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
 static void seed_host_env(void) {
     const sc3k_config_t *cfg = sc3k_config_global();
-    int sw = (cfg && cfg->start_w > 0) ? cfg->start_w : 1024;
-    int sh = (cfg && cfg->start_h > 0) ? cfg->start_h : 768;
+    const int sw = clamp_res(cfg ? cfg->start_w : 0, 640, 7680, 1024);
+    const int sh = clamp_res(cfg ? cfg->start_h : 0, 480, 4320, 768);
     snprintf(g_cmdline, sizeof g_cmdline, "\"C:\\SC3K\\Apps\\SC3U.exe\" -r%dx%d%s", sw, sh,
              (cfg && cfg->skip_intro) ? " -intro:off" : "");
     hle_set_command_line(g_cmdline);

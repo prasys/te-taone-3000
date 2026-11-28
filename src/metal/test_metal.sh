@@ -17,7 +17,7 @@ mkdir -p "$GEN" "$OBJ"
 
 if xcrun -f metal >/dev/null 2>&1; then
     xcrun -sdk macosx metal -std=metal3.0 -Werror -c "$ROOT/src/metal/sc3k_shaders.metal" -o "$OBJ/sc3k_shaders.air"
-    xcrun -sdk macosx metallib "$OBJ/sc3k_shaders.air" -o "$OBJ/sc3k_shaders.metallib"
+    xcrun -sdk macosx metallib "$OBJ/sc3k_shaders.air" -o "$OUT/sc3k_shaders.metallib"
     echo "[test_metal] offline MSL compile: OK"
 fi
 
@@ -31,7 +31,7 @@ clang++ "${ARCH[@]}" -std=c++17 -fobjc-arc "${WARN[@]}" "${INCS[@]}" -c "$ROOT/s
 clang "${ARCH[@]}" -std=c11 "${WARN[@]}" "${DEFS[@]}" "${INCS[@]}" -c "$ROOT/src/metal/sc3k_ddraw_bridge.c" -o "$OBJ/sc3k_ddraw_bridge.o"
 clang "${ARCH[@]}" -std=c11 "${WARN[@]}" "${INCS[@]}" -c "$ROOT/src/runtime/sc3k_config.c" -o "$OBJ/sc3k_config.o"
 clang++ "${ARCH[@]}" "$OBJ"/{selftest_metal,sc3k_metal,sc3k_ddraw_bridge,sc3k_config}.o -o "$OUT/selftest_metal" \
-    -framework Foundation -framework Metal -framework QuartzCore -weak_framework MetalFX
+    -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics -weak_framework MetalFX
 
 if otool -L "$OUT/selftest_metal" | grep -Ei 'vulkan|moltenvk|sdl2'; then
     echo "[test_metal] forbidden library linked" >&2

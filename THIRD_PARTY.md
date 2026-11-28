@@ -2,6 +2,11 @@
 
 This repository contains native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer`) tooling, multi-DLL Win32 HLE extensions, and 2D DirectDraw-on-Metal presentation code for **Te Tāone 3000** (`SimCity 3000 Unlimited`, GOG `2.0.949(a)`). **No copyrighted game assets, executable binaries, or lifted game code are stored or distributed in this repository.**
 
+## License
+
+- **Te Tāone 3000 first-party code** (`src/`, `tools/`, host / Metal code, build scripts) and the original bundle icon (`assets/TeTaone3000.icns`) are licensed under the **GNU General Public License v3** ([`LICENSE`](LICENSE), `GPL-3.0-or-later`).
+- **Vendored `third_party/pcrecomp/`** remains under its own **MIT** license (`third_party/pcrecomp/LICENSE`), including the local Te Tāone 3000 extensions made inside it.
+
 ## Vendored Third-Party Sources (`third_party/`)
 
 ### 1. `pcrecomp` (`third_party/pcrecomp/`) — MIT License
@@ -22,4 +27,6 @@ This repository contains native Apple Silicon (`arm64` macOS + `Metal.framework`
 
 - **`nanofives/sc3kre`** (MIT License, read-only `work/refs/sc3kre/`): Documented GZCOM director layout, DirectDraw 16bpp `RGB565` pipeline, font metrics, and timing findings; zero third-party LGPL headers or Windows patch-cave code.
 - **`elishacloud/dxwrapper`** (zlib License, read-only `work/refs/dxwrapper/`): DirectDraw semantic reference only (surfaces, palettes, color keys, blits).
+- **`UncleUncleRj/SC3K-ModernCamera`** (GPL-3.0, not vendored): inspiration for the control scheme only (`WASD` pan, `Q`/`E` rotate, middle-mouse drag, wheel zoom). The Modern Camera in `sc3k_input.c` and `sc3k_mods.c` is a clean-room reimplementation on the HLE input queue and post-lift hooks; no code, DLL injection, or patch data was copied.
+- **`dege-diosg/dgVoodoo2`** (closed source, not vendored): inspired only the goal of colour-accurate output, realised as a `kCGColorSpaceSRGB`-tagged `CAMetalLayer` under ColorSync. Nothing from it is used, linked, or redistributed.
 - **`lego-lotr-recomp`** (read-only local reference): `arm64` `pcrecomp` fixes, macOS Cocoa main-thread pump, `guest_eh_posix.c`, `cpp-lean` / `potato-mode` patterns.

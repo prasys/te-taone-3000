@@ -17,12 +17,30 @@ typedef enum {
 
 typedef struct sc3k_metal_presenter sc3k_metal_presenter_t;
 
+#define SC3K_MAX_GPU_GLYPHS 4096
+
+/* fg_rgba packs R | (G << 8) | (B << 16) | (A << 24) (0xAABBGGRR, low byte red). */
+typedef struct {
+    uint16_t src_x, src_y, src_w, src_h;
+    uint16_t atlas_x, atlas_y, atlas_w, atlas_h;
+    uint32_t font_id;
+    uint32_t fg_rgba;
+    uint8_t is_aa;
+    uint8_t key_idx;
+    uint16_t flags;
+} sc3k_gpu_glyph_t;
+
 sc3k_metal_presenter_t *sc3k_metal_create(void *ca_metal_layer_or_null, int headless, sc3k_scale_mode_t scale_mode);
 void sc3k_metal_destroy(sc3k_metal_presenter_t *p);
 
 void sc3k_metal_set_scale_mode(sc3k_metal_presenter_t *p, sc3k_scale_mode_t mode);
+void sc3k_metal_set_sharpness(sc3k_metal_presenter_t *p, float sharpness);
 void sc3k_metal_set_drawable_size(sc3k_metal_presenter_t *p, int width_px, int height_px);
 void sc3k_metal_set_palette(sc3k_metal_presenter_t *p, const uint32_t *xrgb256);
+void sc3k_metal_get_viewport(sc3k_metal_presenter_t *p, int *vx, int *vy, int *vw, int *vh);
+int sc3k_metal_register_font_sheet(sc3k_metal_presenter_t *p, uint32_t font_id, const uint8_t *pixels_8bit, int w,
+                                   int h, int pitch, uint8_t key_idx, int is_aa);
+void sc3k_metal_set_glyph_overlay(sc3k_metal_presenter_t *p, const sc3k_gpu_glyph_t *glyphs, int count);
 
 /* Uploads source framebuffer and renders to CAMetalLayer or offscreen target.
  * dirty_w <= 0 uploads the full surface; matching frame_seq skips re-upload. */
@@ -39,6 +57,12 @@ int sc3k_metal_has_metalfx(sc3k_metal_presenter_t *p);
 /* Connects win32hle DirectDraw primary surface state to Metal presentation */
 void sc3k_ddraw_bridge_set_presenter(sc3k_metal_presenter_t *p);
 int sc3k_ddraw_bridge_tick(void);
+void sc3k_ddraw_bridge_start_gpu_thread(void);
+void sc3k_ddraw_bridge_stop_gpu_thread(void);
+void sc3k_ddraw_bridge_notify_resize(void);
+void sc3k_ddraw_bridge_register_font(uint32_t font_id, const uint8_t *px8, int w, int h, int pitch, uint8_t key_idx,
+                                     int is_aa);
+void sc3k_ddraw_bridge_set_glyphs(const sc3k_gpu_glyph_t *glyphs, int count);
 
 #ifdef __cplusplus
 }

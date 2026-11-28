@@ -19,6 +19,7 @@
 
 #include "sc3k_config.h"
 #include "sc3k_metal.h"
+#include "sc3k_mods.h"
 #include "sc3k_runtime.h"
 
 /* ------------------------------------------------------------ paths */
@@ -325,6 +326,102 @@ static void update_drawable(void) {
     sc3k_metal_set_drawable_size(g_presenter, w, h);
 }
 
+/* ------------------------------------------------------------ fullscreen, live settings, hotkeys */
+
+static atomic_int g_fullscreen;
+
+static void drawable_changed(void) {
+    update_drawable();
+    sc3k_ddraw_bridge_notify_resize();
+}
+
+/* Native Spaces fullscreen (no display mode switch); SDL reports the settled size as PIXEL_SIZE_CHANGED. */
+static void do_set_fullscreen(void *ud) {
+    int on = *(const int *)ud;
+    if (g_main_win && !SDL_SetWindowFullscreen(g_main_win, on != 0)) {
+        fprintf(stderr, "[host] SDL_SetWindowFullscreen: %s\n", SDL_GetError());
+    } else {
+        atomic_store(&g_fullscreen, on);
+        sc3k_config_global()->fullscreen = on;
+    }
+    drawable_changed();
+    sc3k_macos_ui_sync();
+}
+
+void sc3k_host_set_fullscreen(int on) {
+    on = on != 0;
+    sc3k_host_run_on_main(do_set_fullscreen, &on);
+}
+
+int sc3k_host_is_fullscreen(void) {
+    return atomic_load(&g_fullscreen);
+}
+
+void sc3k_host_toggle_fullscreen(void) {
+    sc3k_host_set_fullscreen(!sc3k_host_is_fullscreen());
+}
+
+static void do_open_settings(void *ud) {
+    (void)ud;
+    sc3k_macos_ui_open_settings();
+}
+
+void sc3k_host_open_settings(void) {
+    if (!sc3k_host_is_headless()) sc3k_host_run_on_main(do_open_settings, NULL);
+}
+
+int sc3k_host_get_viewport(int *vx, int *vy, int *vw, int *vh, int *draw_w, int *draw_h) {
+    int dw = 0, dh = 0;
+    if (g_main_win) SDL_GetWindowSizeInPixels(g_main_win, &dw, &dh);
+    if (draw_w) *draw_w = dw;
+    if (draw_h) *draw_h = dh;
+    sc3k_metal_get_viewport(g_presenter, vx, vy, vw, vh);
+    return g_presenter != NULL;
+}
+
+static void do_apply_live(void *ud) {
+    (void)ud;
+    const sc3k_config_t *cfg = sc3k_config_global();
+    if (g_presenter) {
+        sc3k_metal_set_scale_mode(g_presenter, cfg->scale_mode);
+        sc3k_metal_set_sharpness(g_presenter, cfg->sharpness);
+    }
+    if ((cfg->fullscreen != 0) != (sc3k_host_is_fullscreen() != 0)) {
+        sc3k_host_set_fullscreen(cfg->fullscreen);
+    } else {
+        drawable_changed();
+        sc3k_macos_ui_sync();
+    }
+    sc3k_mods_apply_config(cfg);
+}
+
+void sc3k_host_apply_live_settings(void) {
+    sc3k_host_run_on_main(do_apply_live, NULL);
+}
+
+enum { HOTKEY_NONE = 0, HOTKEY_FULLSCREEN, HOTKEY_SETTINGS };
+
+int sc3k_host_hotkey(uint32_t scancode, uint32_t mod) {
+    int gui = (mod & SDL_KMOD_GUI) != 0, alt = (mod & SDL_KMOD_ALT) != 0;
+    if (scancode == SDL_SCANCODE_F11 || ((gui || alt) && scancode == SDL_SCANCODE_RETURN)) return HOTKEY_FULLSCREEN;
+    if (gui && scancode == SDL_SCANCODE_COMMA) return HOTKEY_SETTINGS;
+    return HOTKEY_NONE;
+}
+
+/* Host hotkeys never reach the guest, so neither the press nor its release is forwarded. */
+static int handle_hotkey(const SDL_Event *ev) {
+    if (ev->type != SDL_EVENT_KEY_DOWN && ev->type != SDL_EVENT_KEY_UP) return 0;
+    int hk = sc3k_host_hotkey((uint32_t)ev->key.scancode, (uint32_t)ev->key.mod);
+    if (hk == HOTKEY_NONE) return 0;
+    if (ev->type == SDL_EVENT_KEY_DOWN && !ev->key.repeat) {
+        if (hk == HOTKEY_FULLSCREEN)
+            sc3k_host_toggle_fullscreen();
+        else
+            sc3k_host_open_settings();
+    }
+    return 1;
+}
+
 static void handle_event(const SDL_Event *ev) {
     switch (ev->type) {
     case SDL_EVENT_QUIT:
@@ -332,12 +429,19 @@ static void handle_event(const SDL_Event *ev) {
         break;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
-        update_drawable();
+        drawable_changed();
+        break;
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+        atomic_store(&g_fullscreen, ev->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
+        sc3k_config_global()->fullscreen = ev->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
+        drawable_changed();
+        sc3k_macos_ui_sync();
         break;
     default:
         break;
     }
-    sc3k_input_handle_sdl_event(ev);
+    if (!handle_hotkey(ev)) sc3k_input_handle_sdl_event(ev);
 }
 
 void sc3k_host_pump_events(void) {
@@ -345,6 +449,114 @@ void sc3k_host_pump_events(void) {
     while (SDL_PollEvent(&ev))
         handle_event(&ev);
 }
+
+/* ------------------------------------------------------------ command line */
+
+typedef struct {
+    const char *game, *user, *manifest, *fps, *scale, *dump, *dump_dir, *sharpness, *map_size;
+    int headless, potato, permissive, fullscreen, modern_camera, no_gpu_glyphs, no_gpu_thread;
+} cli_t;
+
+static int parse_cli(int argc, char **argv, cli_t *c) {
+    memset(c, 0, sizeof *c);
+    c->fullscreen = c->modern_camera = -1;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        const char **slot = !strcmp(a, "--game-dir")      ? &c->game
+                            : !strcmp(a, "--user-dir")    ? &c->user
+                            : !strcmp(a, "--manifest")    ? &c->manifest
+                            : !strcmp(a, "--fps-cap")     ? &c->fps
+                            : !strcmp(a, "--scale-mode")  ? &c->scale
+                            : !strcmp(a, "--dump-frames") ? &c->dump
+                            : !strcmp(a, "--dump-dir")    ? &c->dump_dir
+                            : !strcmp(a, "--sharpness")   ? &c->sharpness
+                            : !strcmp(a, "--map-size")    ? &c->map_size
+                                                          : NULL;
+        if (slot && i + 1 < argc)
+            *slot = argv[++i];
+        else if (!strcmp(a, "--headless"))
+            c->headless = 1;
+        else if (!strcmp(a, "--potato"))
+            c->potato = 1;
+        else if (!strcmp(a, "--permissive"))
+            c->permissive = 1;
+        else if (!strcmp(a, "--fullscreen") || !strcmp(a, "--windowed"))
+            c->fullscreen = a[2] == 'f';
+        else if (!strcmp(a, "--modern-camera") || !strcmp(a, "--no-modern-camera"))
+            c->modern_camera = a[2] == 'm';
+        else if (!strcmp(a, "--no-gpu-glyphs"))
+            c->no_gpu_glyphs = 1;
+        else if (!strcmp(a, "--no-gpu-thread"))
+            c->no_gpu_thread = 1;
+        else
+            return !strcmp(a, "--help") || !strcmp(a, "-h") ? 0 : -1;
+    }
+    return 1;
+}
+
+static int parse_long(const char *s, long lo, long hi, long *out) {
+    char *end;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (errno || end == s || *end || v < lo || v > hi) return 0;
+    *out = v;
+    return 1;
+}
+
+static int apply_cli(sc3k_config_t *cfg, const cli_t *c) {
+    long v;
+    if (c->potato) sc3k_config_apply_preset(cfg, SC3K_PRESET_POTATO);
+    if (c->headless) cfg->headless = 1;
+    if (c->permissive) cfg->permissive = 1;
+    if (c->fps) {
+        if (!parse_long(c->fps, 0, 1000, &v)) return fprintf(stderr, "[host] bad --fps-cap %s\n", c->fps), -1;
+        cfg->fps_cap = (int)v;
+    }
+    if (c->scale) {
+        int m = sc3k_config_parse_scale_mode(c->scale);
+        if (m < 0) return fprintf(stderr, "[host] bad --scale-mode %s\n", c->scale), -1;
+        cfg->scale_mode = (sc3k_scale_mode_t)m;
+    }
+    if (c->sharpness) {
+        char *end;
+        float f = strtof(c->sharpness, &end);
+        if (end == c->sharpness || *end || !(f >= 0.0f && f <= 1.0f))
+            return fprintf(stderr, "[host] bad --sharpness %s (0..1)\n", c->sharpness), -1;
+        cfg->sharpness = f;
+    }
+    if (c->map_size) {
+        if (!parse_long(c->map_size, 64, 1024, &v))
+            return fprintf(stderr, "[host] bad --map-size %s (64..1024)\n", c->map_size), -1;
+        cfg->big_city_size = sc3k_config_snap_map_size((int)v);
+        cfg->big_city_enabled = cfg->big_city_size > 256;
+    }
+    if (c->fullscreen >= 0) cfg->fullscreen = c->fullscreen;
+    if (c->modern_camera >= 0) cfg->modern_camera = c->modern_camera;
+    if (c->no_gpu_glyphs) cfg->gpu_glyphs = 0;
+    if (c->no_gpu_thread) cfg->gpu_thread = 0;
+    if (c->dump) snprintf(cfg->dump_frames, sizeof cfg->dump_frames, "%s", c->dump);
+    if (c->dump_dir) snprintf(cfg->dump_dir, sizeof cfg->dump_dir, "%s", c->dump_dir);
+    return 0;
+}
+
+/* Returns 1 when the arguments applied, 0 for --help, -1 for a bad option or value. */
+int sc3k_host_cli_to_config(int argc, char **argv, sc3k_config_t *cfg) {
+    cli_t c;
+    int rc = parse_cli(argc, argv, &c);
+    return rc <= 0 ? rc : apply_cli(cfg, &c) == 0 ? 1 : -1;
+}
+
+#ifdef SC3K_HOST_NO_MAIN
+/* selftest_host links no AppKit UI and no lifted mods. */
+void sc3k_mods_init(void) {}
+void sc3k_mods_apply_config(const sc3k_config_t *cfg) {
+    (void)cfg;
+}
+void sc3k_glyphs_init(void) {}
+void sc3k_macos_ui_install(void) {}
+void sc3k_macos_ui_open_settings(void) {}
+void sc3k_macos_ui_sync(void) {}
+#endif
 
 #ifndef SC3K_HOST_NO_MAIN
 #include "pe_loader.h"
@@ -373,60 +585,11 @@ static Uint32 g_wake_event;
 static void usage(const char *argv0) {
     fprintf(stderr,
             "usage: %s [--game-dir DIR] [--user-dir DIR] [--manifest TSV] [--headless] [--potato]\n"
-            "          [--fps-cap N] [--scale-mode nearest|linear|metalfx] [--dump-frames LIST] [--dump-dir DIR]\n"
-            "          [--permissive]\n",
+            "          [--fps-cap N] [--scale-mode sharp|integer|nearest|linear|metalfx] [--sharpness 0..1]\n"
+            "          [--fullscreen|--windowed] [--map-size 256..1024] [--modern-camera|--no-modern-camera]\n"
+            "          [--no-gpu-glyphs] [--no-gpu-thread] [--dump-frames LIST] [--dump-dir DIR] [--permissive]\n"
+            "  Cmd+Return / Alt+Return / F11 toggle fullscreen; Cmd+, opens Settings.\n",
             argv0);
-}
-
-typedef struct {
-    const char *game, *user, *manifest, *fps, *scale, *dump, *dump_dir;
-    int headless, potato, permissive;
-} cli_t;
-
-static int parse_cli(int argc, char **argv, cli_t *c) {
-    memset(c, 0, sizeof *c);
-    for (int i = 1; i < argc; i++) {
-        const char *a = argv[i];
-        const char **slot = !strcmp(a, "--game-dir")      ? &c->game
-                            : !strcmp(a, "--user-dir")    ? &c->user
-                            : !strcmp(a, "--manifest")    ? &c->manifest
-                            : !strcmp(a, "--fps-cap")     ? &c->fps
-                            : !strcmp(a, "--scale-mode")  ? &c->scale
-                            : !strcmp(a, "--dump-frames") ? &c->dump
-                            : !strcmp(a, "--dump-dir")    ? &c->dump_dir
-                                                          : NULL;
-        if (slot && i + 1 < argc)
-            *slot = argv[++i];
-        else if (!strcmp(a, "--headless"))
-            c->headless = 1;
-        else if (!strcmp(a, "--potato"))
-            c->potato = 1;
-        else if (!strcmp(a, "--permissive"))
-            c->permissive = 1;
-        else
-            return !strcmp(a, "--help") || !strcmp(a, "-h") ? 0 : -1;
-    }
-    return 1;
-}
-
-static int apply_cli(sc3k_config_t *cfg, const cli_t *c) {
-    if (c->potato) sc3k_config_apply_preset(cfg, SC3K_PRESET_POTATO);
-    if (c->headless) cfg->headless = 1;
-    if (c->permissive) cfg->permissive = 1;
-    if (c->fps) {
-        char *end;
-        long v = strtol(c->fps, &end, 10);
-        if (*end || v < 0 || v > 1000) return fprintf(stderr, "[host] bad --fps-cap %s\n", c->fps), -1;
-        cfg->fps_cap = (int)v;
-    }
-    if (c->scale) {
-        int m = sc3k_config_parse_scale_mode(c->scale);
-        if (m < 0) return fprintf(stderr, "[host] bad --scale-mode %s\n", c->scale), -1;
-        cfg->scale_mode = (sc3k_scale_mode_t)m;
-    }
-    if (c->dump) snprintf(cfg->dump_frames, sizeof cfg->dump_frames, "%s", c->dump);
-    if (c->dump_dir) snprintf(cfg->dump_dir, sizeof cfg->dump_dir, "%s", c->dump_dir);
-    return 0;
 }
 
 static void register_win32hle(void) {
@@ -497,8 +660,11 @@ static int open_window(const sc3k_config_t *cfg) {
     void *layer = view ? SDL_Metal_GetLayer(view) : NULL;
     g_presenter = layer ? sc3k_metal_create(layer, 0, cfg->scale_mode) : NULL;
     if (!g_presenter) return fprintf(stderr, "[host] window/Metal setup failed: %s\n", SDL_GetError()), -1;
+    sc3k_metal_set_sharpness(g_presenter, cfg->sharpness);
     sc3k_host_register_window(0, g_main_win);
     update_drawable();
+    sc3k_macos_ui_install();
+    if (cfg->fullscreen) sc3k_host_set_fullscreen(1);
     return 0;
 }
 
@@ -556,12 +722,17 @@ int main(int argc, char **argv) {
     sc3k_ddraw_bridge_register();
     sc3k_input_register();
     if (bind_modules(mods, nmods, imgs, cfg->permissive) != 0) return SDL_Quit(), 2;
+    sc3k_mods_apply_config(cfg);
+    sc3k_mods_init();
+    sc3k_glyphs_init();
 
     if (cfg->headless)
         g_presenter = sc3k_metal_create(NULL, 1, cfg->scale_mode);
     else if (open_window(cfg) != 0)
         return SDL_Quit(), 1;
+    if (cfg->headless) sc3k_metal_set_sharpness(g_presenter, cfg->sharpness);
     sc3k_ddraw_bridge_set_presenter(g_presenter);
+    if (cfg->gpu_thread && !cfg->headless) sc3k_ddraw_bridge_start_gpu_thread();
 
     pthread_attr_t at;
     pthread_attr_init(&at);
@@ -569,7 +740,10 @@ int main(int argc, char **argv) {
     pthread_t t;
     int started = pthread_create(&t, &at, game_thread, NULL) == 0;
     pthread_attr_destroy(&at);
-    if (!started) return fprintf(stderr, "[host] cannot start the game thread\n"), SDL_Quit(), 1;
+    if (!started) {
+        sc3k_ddraw_bridge_stop_gpu_thread();
+        return fprintf(stderr, "[host] cannot start the game thread\n"), SDL_Quit(), 1;
+    }
 
     while (!atomic_load(&g_game_done) && atomic_load(&g_quit_requests) < 2) {
         SDL_Event ev;
@@ -583,6 +757,7 @@ int main(int argc, char **argv) {
         _exit(0);
     }
     pthread_join(t, NULL);
+    sc3k_ddraw_bridge_stop_gpu_thread();
     sc3k_ddraw_bridge_set_presenter(NULL);
     sc3k_metal_destroy(g_presenter);
     SDL_Quit();
