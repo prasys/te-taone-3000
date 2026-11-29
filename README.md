@@ -10,7 +10,7 @@ This is an unofficial fan project, not affiliated with or endorsed by EA or Maxi
 
 ## Quick start
 
-**Easiest way.** Get `TeTaone3000-Installer.dmg` (download it, or build it with `bash tools/build_installer.sh`), open it and drag **Te Tāone 3000 Installer** into Applications. Open it, drop your GOG SimCity 3000 Unlimited installer `.exe` on the window and click Build. The installer brings its own cmake, ninja, innoextract, SDL3 and Python wheels; it only needs Apple's Xcode Command Line Tools and offers to install them for you.
+**Easiest way.** Download `TeTaone3000-Installer.dmg` from the [latest release](https://github.com/prasys/te-taone-3000/releases/latest) (or build it yourself with `bash tools/build_installer.sh`), open it and drag **Te Tāone 3000 Installer** into Applications. Open it, drop your GOG SimCity 3000 Unlimited installer `.exe` on the window and click Build. The installer brings its own cmake, ninja, innoextract, SDL3 and Python wheels; it only needs Apple's Xcode Command Line Tools and offers to install them for you.
 
 **With Terminal.** Install the tools (`xcode-select --install`, then `brew install cmake ninja sdl3 innoextract`) and run the packer on your GOG installer:
 
@@ -18,7 +18,7 @@ This is an unofficial fan project, not affiliated with or endorsed by EA or Maxi
 ./tools/package_app.sh --installer ~/Downloads/setup_simcity_3000_unlimited_2.0.949\(a\)_*.exe
 ```
 
-Either way you end up with **Te Tāone 3000** in Applications. If macOS blocks it the first time, right-click it and choose Open.
+Either way you end up with **Te Tāone 3000** in Applications. The installer and the game aren't signed by Apple, so macOS will block each of them the first time. See [If macOS blocks it](#if-macos-blocks-it).
 
 The rest of this page goes through each step in more detail.
 
@@ -40,7 +40,7 @@ Te Tāone is te reo Māori for "the town" or "the city", and the project is made
 
 ### Three steps to your first city
 
-1. **Open the installer.** Get `TeTaone3000-Installer.dmg` (download it, or build it with `bash tools/build_installer.sh`), open it, then drag **Te Tāone 3000 Installer** to Applications. Open it. If macOS asks, allow it to open; it is signed locally.
+1. **Open the installer.** Download `TeTaone3000-Installer.dmg` from the [latest release](https://github.com/prasys/te-taone-3000/releases/latest), open it, then drag **Te Tāone 3000 Installer** to Applications. Open it. The first time, macOS will block it because it isn't signed by Apple; see [If macOS blocks it](#if-macos-blocks-it).
 2. **Choose your GOG copy.** Drop the SimCity 3000 Unlimited offline installer (the `.exe` from your GOG library) on the window, or choose it in the app. It checks the file before starting and tells you if it's a different game or build.
 3. **Build and open.** Choose **Build**. Allow about 3 minutes and 5 GB the first time; then open the finished app. **Move to Applications** keeps it with your other apps, and later builds reuse the cache in `~/Library/Caches/te-taone-3000/`.
 
@@ -60,6 +60,21 @@ The installer app carries its own cmake, ninja, innoextract, SDL3 and Python whe
 Your built app contains your game files. Keep it on this Mac; don't share or upload it. Saves and settings stay in your user folder.
 
 If something goes wrong, the installer shows a plain-English message, copies the full log for you and points at `~/Library/Logs/Te Taone 3000/installer.log`.
+
+### If macOS blocks it
+
+Neither the installer nor the game app is signed or notarised by Apple, so the first time you open each one, macOS says it can't check it for malicious software. That's expected for a free fan project. To open it anyway:
+
+1. Right-click (or Control-click) the app, choose **Open**, then click **Open** again.
+2. If there's no Open button, go to **System Settings → Privacy & Security**, scroll down to the message about the app and click **Open Anyway**, then confirm with Touch ID or your password.
+3. If it still won't open, run this in Terminal and try again:
+
+   ```sh
+   xattr -dr com.apple.quarantine "/Applications/Te Tāone 3000 Installer.app"
+   xattr -dr com.apple.quarantine "/Applications/Te Tāone 3000.app"
+   ```
+
+You only need to do this once for each app.
 
 ### With Terminal
 
@@ -170,7 +185,7 @@ Set Frame cap (fps) to Auto (match display).
 
 ### macOS says the app can't be opened
 
-Right-click the app and choose Open, or go to System Settings > Privacy & Security and click Open Anyway. There's more about this under Install.
+Right-click the app and choose Open, or go to System Settings > Privacy & Security and click Open Anyway. If that doesn't work, use the Terminal command in [If macOS blocks it](#if-macos-blocks-it).
 
 ### The packer doesn't recognise my installer
 

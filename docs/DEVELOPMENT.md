@@ -148,6 +148,8 @@ python3 tools/sc3k_hooks.py --verify      # expect: all 148 hooks applied in 26 
 
 `tools/package_app.sh` turns a user's own GOG installer into `Te Tāone 3000.app` (prerequisite check, installer hash, extraction, lift + hooks, Release build, bundle assembly, ad-hoc signing). The extraction, the lift (keyed by installer hash plus lifter/hook sources) and the build directory are cached under `~/Library/Caches/te-taone-3000/<installer-sha16>/`. Details, stages and safety rules: [`packaging/README.md`](../packaging/README.md). Known installer hashes: [`packaging/known_installers.sha256`](../packaging/known_installers.sha256).
 
+**Installer and releases.** `tools/build_installer.sh` wraps the packer in `Te Tāone 3000 Installer.app` and `TeTaone3000-Installer.dmg` (bundled cmake, ninja, innoextract, SDL3 and wheels; only Xcode Command Line Tools needed on the player's Mac; `--snapshot <dir>` renders every installer state to PNG). Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds, verifies and publishes the DMG as a GitHub prerelease with notes from `.github/release-notes/<tag>.md`. See [`packaging/README.md`](../packaging/README.md).
+
 ## Documentation & skills
 
 - [AGENTS.md](../AGENTS.md) — hard architectural rules, local paths, runtime knobs, and agent/model routing policy
