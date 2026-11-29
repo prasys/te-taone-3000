@@ -45,6 +45,8 @@ void sc3k_macos_ui_open_settings(void);
 void sc3k_macos_ui_sync(void);
 /* AppKit leaves NSApp.applicationIconImage at its 128 px default, so the Dock is generic unless set. */
 void sc3k_macos_ui_set_app_icon(void);
+/* One-time, dismissible quick-keys sheet after the game window first appears. */
+void sc3k_macos_ui_show_first_run_hint(void);
 /* What fullscreen gives on the main screen, in points: what Match display resolves to. */
 void sc3k_macos_display_area(int *w, int *h);
 

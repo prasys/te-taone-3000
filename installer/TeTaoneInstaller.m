@@ -10,6 +10,10 @@
 static NSString *const kAppName = @"Te Tāone 3000";
 static NSString *const kBundleID = @"nz.tetaone.sc3k";
 static NSString *const kWorkDirName = @"Te Taone 3000";
+static const CGFloat kPageW = 740;
+static const CGFloat kPageH = 630;
+static const CGFloat kMargin = 36;
+static const CGFloat kButtonH = 36;
 
 #pragma mark - Small helpers
 
@@ -31,14 +35,80 @@ static BOOL IsFile(NSString *path) {
     return path != nil && [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&dir] && !dir;
 }
 
-static NSString *Capitalized(NSString *text) {
-    if (text.length == 0) return text;
-    return [[text substringToIndex:1].uppercaseString stringByAppendingString:[text substringFromIndex:1]];
-}
-
 static NSString *HumanSize(unsigned long long bytes) {
     if (bytes >= (1ULL << 30)) return [NSString stringWithFormat:@"%.1f GB", (double)bytes / (double)(1ULL << 30)];
     return [NSString stringWithFormat:@"%llu MB", (bytes + (1ULL << 20) - 1) >> 20];
+}
+
+/* The mockup palette: white/sea-glass in light mode, charcoal/muted teal in dark mode. */
+static NSColor *Dyn(NSColor *light, NSColor *dark) {
+    return [NSColor colorWithName:nil
+                  dynamicProvider:^NSColor *(NSAppearance *appearance) {
+                    NSAppearanceName match = [appearance
+                        bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
+                    return [match isEqualToString:NSAppearanceNameDarkAqua] ? dark : light;
+                  }];
+}
+
+static NSColor *PageColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0], [NSColor colorWithSRGBRed:0.125
+                                                                                                green:0.161
+                                                                                                 blue:0.176
+                                                                                                alpha:1.0]);
+}
+static NSColor *PanelColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:0.937 green:0.969 blue:0.961 alpha:1.0], [NSColor colorWithSRGBRed:0.145
+                                                                                                      green:0.220
+                                                                                                       blue:0.231
+                                                                                                      alpha:1.0]);
+}
+static NSColor *LineColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:0.863 green:0.898 blue:0.898 alpha:1.0], [NSColor colorWithSRGBRed:0.227
+                                                                                                      green:0.314
+                                                                                                       blue:0.322
+                                                                                                      alpha:1.0]);
+}
+static NSColor *TealColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:0.031 green:0.498 blue:0.525 alpha:1.0], [NSColor colorWithSRGBRed:0.247
+                                                                                                      green:0.714
+                                                                                                       blue:0.741
+                                                                                                      alpha:1.0]);
+}
+static NSColor *StatusColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:0.910 green:0.957 blue:0.937 alpha:1.0], [NSColor colorWithSRGBRed:0.141
+                                                                                                      green:0.255
+                                                                                                       blue:0.247
+                                                                                                      alpha:1.0]);
+}
+static NSColor *WarnPanelColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:1.0 green:0.965 blue:0.898 alpha:1.0], [NSColor colorWithSRGBRed:0.227
+                                                                                                    green:0.196
+                                                                                                     blue:0.133
+                                                                                                    alpha:1.0]);
+}
+static NSColor *WarnLineColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:0.922 green:0.851 blue:0.706 alpha:1.0], [NSColor colorWithSRGBRed:0.353
+                                                                                                      green:0.290
+                                                                                                       blue:0.161
+                                                                                                      alpha:1.0]);
+}
+static NSColor *ChipColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0], [NSColor colorWithSRGBRed:0.173
+                                                                                                green:0.216
+                                                                                                 blue:0.231
+                                                                                                alpha:1.0]);
+}
+static NSColor *GreenDotColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:0.024 green:0.451 blue:0.373 alpha:1.0], [NSColor colorWithSRGBRed:0.267
+                                                                                                      green:0.816
+                                                                                                       blue:0.694
+                                                                                                      alpha:1.0]);
+}
+static NSColor *AmberDotColor(void) {
+    return Dyn([NSColor colorWithSRGBRed:0.780 green:0.506 blue:0.075 alpha:1.0], [NSColor colorWithSRGBRed:0.949
+                                                                                                      green:0.675
+                                                                                                       blue:0.224
+                                                                                                      alpha:1.0]);
 }
 
 static NSTextField *MakeLabel(NSRect frame, NSString *text, CGFloat size, BOOL bold, NSColor *color) {
@@ -54,6 +124,54 @@ static NSTextField *MakeLabel(NSRect frame, NSString *text, CGFloat size, BOOL b
     field.maximumNumberOfLines = 0;
     [field.cell setWraps:YES];
     return field;
+}
+
+static NSTextField *MakeRichLabel(NSRect frame, NSAttributedString *text) {
+    NSTextField *field = [[NSTextField alloc] initWithFrame:frame];
+    field.bezeled = NO;
+    field.drawsBackground = NO;
+    field.editable = NO;
+    field.selectable = NO;
+    field.attributedStringValue = text;
+    field.lineBreakMode = NSLineBreakByWordWrapping;
+    field.maximumNumberOfLines = 0;
+    [field.cell setWraps:YES];
+    return field;
+}
+
+static NSMutableAttributedString *RichText(NSString *text, NSFontWeight weight, CGFloat size, NSColor *color) {
+    NSMutableAttributedString *s =
+        [[NSMutableAttributedString alloc] initWithString:text
+                                               attributes:@{
+                                                   NSFontAttributeName : [NSFont systemFontOfSize:size weight:weight],
+                                                   NSForegroundColorAttributeName : color ?: [NSColor labelColor]
+                                               }];
+    return s;
+}
+
+static void AppendRich(NSMutableAttributedString *base, NSString *text, NSFontWeight weight, CGFloat size,
+                       NSColor *color) {
+    [base appendAttributedString:RichText(text, weight, size, color)];
+}
+
+static NSImage *InstallerIcon(void) {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSString *resource = [[NSBundle mainBundle] pathForResource:@"TeTaone3000" ofType:@"icns"];
+    if (resource.length) [paths addObject:resource];
+    NSString *bundle = [NSBundle mainBundle].bundlePath;
+    if (bundle.length) {
+        [paths addObject:[bundle stringByAppendingPathComponent:@"Contents/Resources/TeTaone3000.icns"]];
+        [paths addObject:[bundle stringByAppendingPathComponent:@"../Resources/TeTaone3000.icns"]];
+    }
+    NSString *cwd = [[NSFileManager defaultManager] currentDirectoryPath] ?: @"";
+    [paths addObject:[cwd stringByAppendingPathComponent:@"assets/TeTaone3000.icns"]];
+    [paths addObject:[cwd stringByAppendingPathComponent:@"docs/images/TeTaone3000-256.png"]];
+    for (NSString *path in paths) {
+        if (path.length == 0) continue;
+        NSImage *image = [[NSImage alloc] initWithContentsOfFile:path];
+        if (image) return image;
+    }
+    return [NSImage imageNamed:NSImageNameApplicationIcon];
 }
 
 // Runs a tool to completion and returns its exit status; output goes to *output when given.
@@ -77,7 +195,7 @@ static int RunCapturing(NSString *launch, NSArray<NSString *> *arguments, NSStri
     return task.terminationStatus;
 }
 
-// Every launch, prerequisite result and build milestone lands in the same log the error alert points at.
+// Every launch, prerequisite result and build milestone lands in the same log the error page points at.
 static void AppendInstallerLog(NSString *message) {
     NSString *path = HomePath(@"Library/Logs/Te Taone 3000/installer.log");
     NSFileManager *files = [NSFileManager defaultManager];
@@ -85,7 +203,7 @@ static void AppendInstallerLog(NSString *message) {
         withIntermediateDirectories:YES
                          attributes:nil
                               error:NULL];
-    if (![files fileExistsAtPath:path]) [files createFileAtPath:path contents:nil attributes:nil];
+    if (![files fileExistsAtPath:path]) [files createFileAtPath:path contents:nil attributes:NULL];
     NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
     formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
     NSString *line =
@@ -212,6 +330,7 @@ static NSString *ExpandPath(NSString *path) {
 
 - (NSDictionary<NSString *, NSString *> *)childEnvironment {
     NSMutableDictionary *environment = [[[NSProcessInfo processInfo] environment] mutableCopy];
+    if ([environment[@"HOME"] length] == 0) environment[@"HOME"] = NSHomeDirectory();
     environment[@"PATH"] = [NSString stringWithFormat:@"%@/bin:/usr/bin:/bin:/usr/sbin:/sbin", self.toolsDir];
     environment[@"SC3K_TOOLS_DIR"] = self.toolsDir;
     environment[@"SC3K_SDL3_DIR"] = self.sdl3Dir;
@@ -373,6 +492,155 @@ static NSString *ExpandPath(NSString *path) {
 
 @end
 
+#pragma mark - Drawing views
+
+@interface PanelView : NSView
+@property(nonatomic, strong) NSColor *fillColor;
+@property(nonatomic, strong) NSColor *lineColor;
+@property(nonatomic) CGFloat radius;
+@end
+
+@implementation PanelView
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        _fillColor = PanelColor();
+        _lineColor = LineColor();
+        _radius = 10;
+    }
+    return self;
+}
+- (BOOL)isOpaque {
+    return NO;
+}
+- (void)drawRect:(NSRect)__unused dirtyRect {
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5)
+                                                         xRadius:self.radius
+                                                         yRadius:self.radius];
+    [self.fillColor setFill];
+    [path fill];
+    if (self.lineColor) {
+        [path setLineWidth:1];
+        [self.lineColor setStroke];
+        [path stroke];
+    }
+}
+@end
+
+@interface PageView : NSView
+@end
+
+@implementation PageView
+- (BOOL)isOpaque {
+    return YES;
+}
+- (void)drawRect:(NSRect)__unused dirtyRect {
+    [PageColor() setFill];
+    NSRectFill(self.bounds);
+}
+@end
+
+@interface PrimaryButton : NSButton
+@end
+
+@implementation PrimaryButton
+- (void)drawRect:(NSRect)__unused dirtyRect {
+    NSRect box = NSInsetRect(self.bounds, 0.5, 0.5);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:8 yRadius:8];
+    NSColor *fill = self.enabled ? TealColor() : [NSColor disabledControlTextColor];
+    if (self.cell.isHighlighted) fill = [fill blendedColorWithFraction:0.18 ofColor:[NSColor blackColor]];
+    [fill setFill];
+    [path fill];
+    NSColor *text = self.enabled ? [NSColor whiteColor] : [NSColor controlTextColor];
+    NSDictionary *attrs = @{
+        NSFontAttributeName : [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName : text
+    };
+    NSSize size = [self.title sizeWithAttributes:attrs];
+    NSPoint point = NSMakePoint(NSMidX(self.bounds) - size.width / 2, NSMidY(self.bounds) - size.height / 2);
+    [self.title drawAtPoint:point withAttributes:attrs];
+}
+@end
+
+@interface KeycapView : NSView
+@property(nonatomic, copy) NSString *text;
+@end
+
+@implementation KeycapView
+- (instancetype)initWithFrame:(NSRect)frame text:(NSString *)text {
+    if ((self = [super initWithFrame:frame])) _text = [text copy];
+    return self;
+}
+- (void)drawRect:(NSRect)__unused dirtyRect {
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1) xRadius:5 yRadius:5];
+    [ChipColor() setFill];
+    [path fill];
+    [LineColor() setStroke];
+    [path setLineWidth:1];
+    [path stroke];
+    NSDictionary *attrs = @{
+        NSFontAttributeName : [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName : [NSColor labelColor]
+    };
+    NSSize size = [self.text sizeWithAttributes:attrs];
+    [self.text drawAtPoint:NSMakePoint(NSMidX(self.bounds) - size.width / 2, NSMidY(self.bounds) - size.height / 2)
+            withAttributes:attrs];
+}
+@end
+
+@interface StagePillView : NSView
+@property(nonatomic, copy) NSString *stageName;
+@property(nonatomic) NSInteger stageState; /* 0 pending, 1 done, 2 active */
+@end
+
+@implementation StagePillView
+- (instancetype)initWithFrame:(NSRect)frame name:(NSString *)name {
+    if ((self = [super initWithFrame:frame])) {
+        _stageName = [name copy];
+        _stageState = 0;
+    }
+    return self;
+}
+- (void)setStageState:(NSInteger)stageState {
+    if (_stageState == stageState) return;
+    _stageState = stageState;
+    self.needsDisplay = YES;
+}
+- (void)drawRect:(NSRect)__unused dirtyRect {
+    BOOL done = self.stageState == 1;
+    BOOL active = self.stageState == 2;
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5)
+                                                         xRadius:8
+                                                         yRadius:8];
+    if (done || active) {
+        [StatusColor() setFill];
+        [path fill];
+    } else {
+        [PageColor() setFill];
+        [path fill];
+        [LineColor() setStroke];
+        [path setLineWidth:1];
+        [path stroke];
+    }
+    if (active) {
+        [TealColor() setStroke];
+        [path setLineWidth:1.5];
+        [path stroke];
+    }
+    NSString *symbol = done ? @"✓" : (active ? @"◉" : @"○");
+    NSColor *symbolColor = done ? GreenDotColor() : (active ? TealColor() : [NSColor tertiaryLabelColor]);
+    NSDictionary *symbolAttrs = @{
+        NSFontAttributeName : [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName : symbolColor
+    };
+    [symbol drawAtPoint:NSMakePoint(14, NSMidY(self.bounds) - 8) withAttributes:symbolAttrs];
+    NSDictionary *labelAttrs = @{
+        NSFontAttributeName : [NSFont systemFontOfSize:12.5],
+        NSForegroundColorAttributeName : done ? GreenDotColor() : [NSColor labelColor]
+    };
+    [self.stageName drawAtPoint:NSMakePoint(34, NSMidY(self.bounds) - 8) withAttributes:labelAttrs];
+}
+@end
+
 #pragma mark - Drop zone
 
 @interface DropZoneView : NSView
@@ -425,17 +693,17 @@ static NSString *ExpandPath(NSString *path) {
     return url != nil;
 }
 
-- (void)drawRect:(NSRect)dirtyRect {
-    (void)dirtyRect;
+- (void)drawRect:(NSRect)__unused dirtyRect {
     NSRect box = NSInsetRect(self.bounds, 2, 2);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:14 yRadius:14];
     path.lineWidth = 2;
     CGFloat dashes[2] = {7, 5};
     [path setLineDash:dashes count:2 phase:0];
-    NSColor *accent = [NSColor controlAccentColor];
-    [[accent colorWithAlphaComponent:self.highlighted ? 0.10 : 0.04] setFill];
+    NSColor *accent = TealColor();
+    NSColor *fill = StatusColor();
+    [[fill blendedColorWithFraction:self.highlighted ? 0.35 : 0.0 ofColor:accent] setFill];
     [path fill];
-    [(self.highlighted ? accent : [NSColor tertiaryLabelColor]) setStroke];
+    [(self.highlighted ? accent : [accent colorWithAlphaComponent:0.55]) setStroke];
     [path stroke];
 }
 
@@ -454,18 +722,28 @@ static NSString *ExpandPath(NSString *path) {
 @property(nonatomic, strong) NSMutableArray<NSString *> *missingItems;
 
 @property(nonatomic, strong) NSTextField *prereqHint;
-
 @property(nonatomic, strong) NSTextField *fileNameLabel;
 @property(nonatomic, strong) NSTextField *validationLabel;
 @property(nonatomic, strong) NSButton *buildButton;
 
 @property(nonatomic, strong) NSTextField *stageLabel;
+@property(nonatomic, strong) NSTextField *stageCountLabel;
+@property(nonatomic, strong) NSTextField *stageLeadLabel;
 @property(nonatomic, strong) NSProgressIndicator *progress;
 @property(nonatomic, strong) NSTextView *logView;
+@property(nonatomic, strong) NSScrollView *logScroll;
+@property(nonatomic, strong) NSButton *logToggle;
 @property(nonatomic, strong) NSButton *cancelButton;
+@property(nonatomic, strong) NSMutableArray<StagePillView *> *pills;
 
-@property(nonatomic, strong) NSTextField *donePathLabel;
 @property(nonatomic, strong) NSButton *moveButton;
+@property(nonatomic, strong) NSTextField *errorBodyLabel;
+
+- (NSView *)welcomePageMissing:(BOOL)missing;
+- (NSView *)dropPageWithName:(NSString *)name size:(NSString *)size status:(NSString *)status enabled:(BOOL)enabled;
+- (NSView *)buildPageAtStage:(NSInteger)stage log:(NSArray<NSString *> *)lines;
+- (NSView *)donePageWithAppPath:(NSString *)appPath installed:(BOOL)installed;
+- (NSView *)errorPageTitle:(NSString *)title body:(NSString *)body;
 @end
 
 @implementation InstallerController
@@ -477,7 +755,7 @@ static NSString *ExpandPath(NSString *path) {
     [self buildWindow];
     AppendInstallerLog(
         [NSString stringWithFormat:@"launch: %@ (bundle %@)", self.window.title, [[NSBundle mainBundle] bundlePath]]);
-    AppendInstallerLog(@"window: shown at 680x620, title 'Te Tāone 3000 Installer'");
+    AppendInstallerLog(@"window: 740x630 content, title 'Te Tāone 3000 Installer'");
     [self checkPrerequisites:self];
     [NSApp activateIgnoringOtherApps:YES];
 }
@@ -501,15 +779,15 @@ static NSString *ExpandPath(NSString *path) {
 }
 
 - (void)buildWindow {
-    NSRect frame = NSMakeRect(0, 0, 680, 620);
-    self.window = [[NSWindow alloc] initWithContentRect:frame
-                                              styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                                        NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
-                                                backing:NSBackingStoreBuffered
-                                                  defer:NO];
+    NSRect frame = NSMakeRect(0, 0, kPageW, kPageH);
+    self.window = [[NSWindow alloc]
+        initWithContentRect:frame
+                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
     self.window.title = @"Te Tāone 3000 Installer";
     self.window.delegate = self;
-    self.window.minSize = NSMakeSize(680, 560);
+    self.window.minSize = NSMakeSize(kPageW, kPageH);
     self.content = self.window.contentView;
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
@@ -521,6 +799,70 @@ static NSString *ExpandPath(NSString *path) {
     page.frame = self.content.bounds;
     page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [self.content addSubview:page];
+}
+
+- (NSTextField *)addHeroTo:(NSView *)page title:(NSString *)title lead:(NSString *)lead iconSize:(CGFloat)iconSize {
+    NSImageView *icon =
+        [[NSImageView alloc] initWithFrame:NSMakeRect(kMargin, kPageH - 36 - iconSize, iconSize, iconSize)];
+    icon.image = InstallerIcon();
+    icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    icon.autoresizingMask = NSViewMinYMargin;
+    [page addSubview:icon];
+
+    CGFloat textX = kMargin + iconSize + 22;
+    NSTextField *titleLabel =
+        MakeLabel(NSMakeRect(textX, kPageH - 36 - 34, kPageW - textX - kMargin, 36), title, 26, YES, nil);
+    titleLabel.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    [page addSubview:titleLabel];
+
+    NSTextField *leadLabel = MakeLabel(NSMakeRect(textX, kPageH - 36 - 63, kPageW - textX - kMargin, 24), lead, 15, NO,
+                                       [NSColor secondaryLabelColor]);
+    leadLabel.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    [page addSubview:leadLabel];
+    return leadLabel;
+}
+
+- (PrimaryButton *)addPrimaryButtonTo:(NSView *)page
+                                title:(NSString *)title
+                               action:(SEL)action
+                                    x:(CGFloat)x
+                                    y:(CGFloat)y
+                                width:(CGFloat)width {
+    PrimaryButton *button = [PrimaryButton buttonWithTitle:title target:self action:action];
+    button.frame = NSMakeRect(x, y, width, kButtonH);
+    button.bordered = NO;
+    button.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
+    [page addSubview:button];
+    return button;
+}
+
+- (NSButton *)addSecondaryButtonTo:(NSView *)page
+                             title:(NSString *)title
+                            action:(SEL)action
+                                 x:(CGFloat)x
+                                 y:(CGFloat)y
+                             width:(CGFloat)width {
+    NSButton *button = [NSButton buttonWithTitle:title target:self action:action];
+    button.frame = NSMakeRect(x, y, width, kButtonH);
+    button.bezelStyle = NSBezelStyleRounded;
+    button.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
+    [page addSubview:button];
+    return button;
+}
+
+- (NSTextField *)addStatusRowTo:(NSView *)panel
+                              x:(CGFloat)x
+                              y:(CGFloat)y
+                          label:(NSString *)label
+                          value:(NSString *)value
+                             ok:(BOOL)ok {
+    NSTextField *dot = MakeLabel(NSMakeRect(x, y, 18, 18), @"●", 12, NO, ok ? GreenDotColor() : AmberDotColor());
+    [panel addSubview:dot];
+    NSMutableAttributedString *row = RichText(label, NSFontWeightSemibold, 13, [NSColor labelColor]);
+    AppendRich(row, [@"  " stringByAppendingString:value], NSFontWeightRegular, 13, [NSColor secondaryLabelColor]);
+    NSTextField *field = MakeRichLabel(NSMakeRect(x + 20, y - 1, panel.bounds.size.width - 42, 20), row);
+    [panel addSubview:field];
+    return field;
 }
 
 #pragma mark Prerequisites
@@ -547,73 +889,115 @@ static NSString *ExpandPath(NSString *path) {
                            : [NSString stringWithFormat:@"prerequisites: missing %@",
                                                         [self.missingItems componentsJoinedByString:@", "]]);
     if (self.missingItems.count == 0) {
-        [self showDropPage];
+        [self showWelcomePageMissing:NO];
         return;
     }
-    [self showPrereqPage];
+    [self showWelcomePageMissing:YES];
 }
 
-- (void)showPrereqPage {
-    NSView *page = [[NSView alloc] initWithFrame:self.content.bounds];
-
-    NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(28, 540, 56, 56)];
-    icon.image = [NSImage imageNamed:NSImageNameCaution];
-    icon.imageScaling = NSImageScaleProportionallyUpOrDown;
-    icon.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:icon];
-
-    NSTextField *title = MakeLabel(NSMakeRect(100, 556, 552, 32), @"One thing to install first", 24, YES, nil);
-    title.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:title];
-
-    NSTextField *body =
-        MakeLabel(NSMakeRect(28, 380, 624, 150),
-                  @"Te Tāone 3000 builds the game on your Mac, so it needs Apple's free Xcode Command Line "
-                  @"Tools. They come with the developer command-line versions of clang and Python, nothing else.\n\n"
-                  @"It is a one-time download of a few hundred megabytes. You do not need all of Xcode.",
-                  14, NO, nil);
-    body.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:body];
-
-    NSTextField *list = MakeLabel(NSMakeRect(28, 300, 624, 70), @"", 13, NO, [NSColor secondaryLabelColor]);
-    list.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:list];
-
-    NSButton *install = [NSButton buttonWithTitle:@"Install Command Line Tools"
-                                           target:self
-                                           action:@selector(installCommandLineTools:)];
-    install.frame = NSMakeRect(28, 240, 260, 34);
-    install.bezelStyle = NSBezelStyleRounded;
-    install.keyEquivalent = @"\r";
-    install.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:install];
-
-    NSButton *recheck = [NSButton buttonWithTitle:@"Check again" target:self action:@selector(checkPrerequisites:)];
-    recheck.frame = NSMakeRect(300, 240, 140, 34);
-    recheck.bezelStyle = NSBezelStyleRounded;
-    recheck.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:recheck];
-
-    NSTextField *hint = MakeLabel(NSMakeRect(28, 90, 624, 130), @"", 12, NO, [NSColor secondaryLabelColor]);
-    hint.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:hint];
-
-    self.prereqHint = hint;
-    [self updatePrereqList:list];
+- (void)showWelcomePageMissing:(BOOL)missing {
+    NSView *page = [self welcomePageMissing:missing];
+    if (missing) {
+        [self updatePrereqHint];
+    }
     [self showPage:page];
 }
 
-- (void)updatePrereqList:(NSTextField *)list {
-    NSMutableString *text = [NSMutableString string];
-    BOOL clt = [self hasCommandLineTools];
+- (void)updatePrereqHint {
+    if (self.prereqHint == nil) return;
+    self.prereqHint.stringValue = @"After Apple's installer finishes, choose Check again.";
+}
+
+- (NSView *)welcomePageMissing:(BOOL)missing {
+    PageView *page = [[PageView alloc] initWithFrame:NSMakeRect(0, 0, kPageW, kPageH)];
+    NSString *title = missing ? @"One thing to install first" : @"One quick check first";
+    NSString *lead =
+        missing ? @"It's a one-time download from Apple." : @"Then we'll build your Mac version from your GOG copy.";
+    [self addHeroTo:page title:title lead:lead iconSize:68];
+
     BOOL python =
         RunCapturing(@"/usr/bin/python3", @[ @"-c", @"import sys; sys.exit(sys.version_info < (3, 9))" ], NULL) == 0;
-    [text appendFormat:@"%@ Xcode Command Line Tools\n", clt ? @"✓" : @"✗"];
-    [text appendFormat:@"%@ Python 3 (Apple's)\n", python ? @"✓" : @"✗"];
-    [text appendString:@"✓ macOS 15 or later, Apple Silicon"];
-    list.stringValue = text;
-    self.prereqHint.stringValue = @"After the download finishes, click Check again. If macOS says the "
-                                   "tools are already installed, click Check again anyway.";
+
+    if (!missing) {
+        PanelView *status = [[PanelView alloc] initWithFrame:NSMakeRect(kMargin, 470, kPageW - 2 * kMargin, 32)];
+        status.fillColor = StatusColor();
+        status.lineColor = nil;
+        status.radius = 8;
+        [page addSubview:status];
+        NSTextField *ready = MakeLabel(NSMakeRect(14, 8, 300, 18), @"✓  Ready to build", 13, YES, GreenDotColor());
+        [status addSubview:ready];
+
+        PanelView *panel = [[PanelView alloc] initWithFrame:NSMakeRect(kMargin, 268, kPageW - 2 * kMargin, 184)];
+        panel.fillColor = ChipColor();
+        [page addSubview:panel];
+        [self addStatusRowTo:panel x:22 y:130 label:@"Xcode Command Line Tools" value:@"Installed" ok:YES];
+        [self addStatusRowTo:panel x:22 y:92 label:@"Python 3" value:@"Ready" ok:python];
+        [self addStatusRowTo:panel x:22 y:54 label:@"Apple Silicon · macOS 15+" value:@"Supported" ok:YES];
+
+        NSTextField *privacy =
+            MakeLabel(NSMakeRect(kMargin, 240, kPageW - 2 * kMargin, 22),
+                      @"Everything happens on this Mac. Nothing is uploaded.", 14, NO, [NSColor secondaryLabelColor]);
+        [page addSubview:privacy];
+        NSTextField *footnote = MakeLabel(NSMakeRect(kMargin, 198, 360, 22), @"About 3 minutes · 5 GB free space", 12,
+                                          NO, [NSColor tertiaryLabelColor]);
+        [page addSubview:footnote];
+        PrimaryButton *cont = [self addPrimaryButtonTo:page
+                                                 title:@"Continue"
+                                                action:@selector(continueToDrop:)
+                                                     x:kPageW - kMargin - 120
+                                                     y:190
+                                                 width:120];
+        cont.keyEquivalent = @"\r";
+        return page;
+    }
+
+    NSTextField *body =
+        MakeLabel(NSMakeRect(kMargin, 452, kPageW - 2 * kMargin, 56),
+                  @"Te Tāone 3000 builds the game on your Mac, so it needs Apple's free Xcode Command Line Tools. "
+                  @"You don't need the full Xcode app.",
+                  14, NO, [NSColor secondaryLabelColor]);
+    [page addSubview:body];
+
+    PanelView *panel = [[PanelView alloc] initWithFrame:NSMakeRect(kMargin, 254, kPageW - 2 * kMargin, 186)];
+    panel.fillColor = ChipColor();
+    [page addSubview:panel];
+    [self addStatusRowTo:panel x:22 y:132 label:@"Xcode Command Line Tools" value:@"Missing" ok:NO];
+    [self addStatusRowTo:panel x:22 y:94 label:@"Python 3" value:python ? @"Ready" : @"Missing" ok:python];
+    [self addStatusRowTo:panel x:22 y:56 label:@"Apple Silicon · macOS 15+" value:@"Supported" ok:YES];
+
+    NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(22, 40, panel.bounds.size.width - 44, 1)];
+    rule.boxType = NSBoxSeparator;
+    [panel addSubview:rule];
+
+    NSTextField *hint =
+        MakeLabel(NSMakeRect(22, 12, panel.bounds.size.width - 44, 20),
+                  @"After Apple's installer finishes, choose Check again.", 12, NO, [NSColor secondaryLabelColor]);
+    [panel addSubview:hint];
+    self.prereqHint = hint;
+
+    PrimaryButton *install = [self addPrimaryButtonTo:page
+                                                title:@"Install Command Line Tools"
+                                               action:@selector(installCommandLineTools:)
+                                                    x:kMargin
+                                                    y:198
+                                                width:246];
+    install.keyEquivalent = @"\r";
+    NSButton *recheck = [self addSecondaryButtonTo:page
+                                             title:@"Check again"
+                                            action:@selector(checkPrerequisites:)
+                                                 x:kMargin + 262
+                                                 y:198
+                                             width:140];
+    (void)recheck;
+    NSTextField *reassure = MakeLabel(NSMakeRect(kPageW - kMargin - 280, 206, 280, 20),
+                                      @"No Homebrew or Terminal setup", 12, NO, [NSColor secondaryLabelColor]);
+    reassure.alignment = NSTextAlignmentRight;
+    [page addSubview:reassure];
+    return page;
+}
+
+- (void)continueToDrop:(id)__unused sender {
+    [self showDropPage];
 }
 
 - (void)installCommandLineTools:(id)__unused sender {
@@ -622,93 +1006,116 @@ static NSString *ExpandPath(NSString *path) {
     task.arguments = @[ @"--install" ];
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) {
-        self.prereqHint.stringValue = @"macOS could not open the installation. Run xcode-select --install in Terminal.";
+        if (self.prereqHint != nil)
+            self.prereqHint.stringValue =
+                @"macOS could not open the installation. Run xcode-select --install in Terminal.";
         return;
     }
     [task waitUntilExit];
-    self.prereqHint.stringValue = task.terminationStatus == 0
-                                      ? @"Follow Apple's prompt, then click Check again when it finishes."
-                                      : @"Apple says the tools may already be installed or being installed. "
-                                        @"Click Check again.";
+    if (self.prereqHint != nil) {
+        self.prereqHint.stringValue = task.terminationStatus == 0
+                                          ? @"Follow Apple's prompt, then choose Check again when it finishes."
+                                          : @"Apple says the tools may already be installed or being installed. "
+                                            @"Choose Check again.";
+    }
 }
 
 #pragma mark Drop page
 
 - (void)showDropPage {
-    NSView *page = [[NSView alloc] initWithFrame:self.content.bounds];
+    NSString *name = self.installerURL.path.lastPathComponent;
+    NSString *size = @"";
+    if (self.installerURL != nil) {
+        NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:self.installerURL.path
+                                                                                    error:NULL];
+        if (attributes != nil) size = HumanSize([attributes fileSize]);
+    }
+    NSString *status = self.validationLabel.stringValue ?: @"";
+    BOOL enabled = self.buildButton != nil && self.buildButton.enabled;
+    if (self.installerURL == nil) {
+        status = @"";
+        enabled = NO;
+    }
+    [self showPage:[self dropPageWithName:name size:size status:status enabled:enabled]];
+}
 
-    NSTextField *title = MakeLabel(NSMakeRect(28, 560, 624, 32), @"Te Tāone 3000", 24, YES, nil);
-    title.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:title];
+- (NSView *)dropPageWithName:(NSString *)name size:(NSString *)size status:(NSString *)status enabled:(BOOL)enabled {
+    PageView *page = [[PageView alloc] initWithFrame:NSMakeRect(0, 0, kPageW, kPageH)];
+    [self addHeroTo:page
+              title:@"Bring your GOG installer"
+               lead:@"We'll turn your copy into a native Mac app."
+           iconSize:68];
 
-    NSTextField *subtitle =
-        MakeLabel(NSMakeRect(28, 500, 624, 52),
-                  @"SimCity 3000 Unlimited on your Mac, built from the copy you already own. Everything happens on "
-                  @"this Mac; nothing is uploaded.",
-                  13, NO, [NSColor secondaryLabelColor]);
-    subtitle.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:subtitle];
-
-    DropZoneView *zone = [[DropZoneView alloc] initWithFrame:NSMakeRect(28, 280, 624, 200)];
+    DropZoneView *zone = [[DropZoneView alloc] initWithFrame:NSMakeRect(kMargin, 244, kPageW - 2 * kMargin, 244)];
     zone.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     [page addSubview:zone];
-
-    NSTextField *dropTitle = MakeLabel(NSMakeRect(24, 108, 576, 48),
-                                       @"Drop your GOG SimCity 3000 Unlimited installer (.exe) here", 17, YES, nil);
-    dropTitle.alignment = NSTextAlignmentCenter;
-    dropTitle.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
-    [zone addSubview:dropTitle];
-
-    NSTextField *dropHint =
-        MakeLabel(NSMakeRect(24, 74, 576, 24), @"or choose the file below", 12, NO, [NSColor secondaryLabelColor]);
-    dropHint.alignment = NSTextAlignmentCenter;
-    dropHint.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
-    [zone addSubview:dropHint];
-
-    NSTextField *chosen =
-        MakeLabel(NSMakeRect(24, 24, 576, 40), @"No file chosen yet", 13, NO, [NSColor secondaryLabelColor]);
-    chosen.alignment = NSTextAlignmentCenter;
-    chosen.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    chosen.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
-    [zone addSubview:chosen];
-
     __weak InstallerController *weakSelf = self;
     zone.onDrop = ^(NSURL *url) {
       [weakSelf useInstallerAtURL:url];
     };
 
-    NSButton *choose = [NSButton buttonWithTitle:@"Choose…" target:self action:@selector(chooseInstaller:)];
-    choose.frame = NSMakeRect(28, 228, 120, 34);
-    choose.bezelStyle = NSBezelStyleRounded;
-    choose.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:choose];
+    NSTextField *arrow = MakeLabel(NSMakeRect(24, 178, zone.bounds.size.width - 48, 30), @"↓", 26, NO, TealColor());
+    arrow.alignment = NSTextAlignmentCenter;
+    [zone addSubview:arrow];
 
-    NSButton *build = [NSButton buttonWithTitle:@"Build" target:self action:@selector(beginBuild:)];
-    build.frame = NSMakeRect(532, 228, 120, 34);
-    build.bezelStyle = NSBezelStyleRounded;
-    build.keyEquivalent = @"\r";
-    build.enabled = NO;
-    build.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
-    [page addSubview:build];
+    NSTextField *dropTitle = MakeLabel(NSMakeRect(24, 138, zone.bounds.size.width - 48, 28),
+                                       @"Drop your GOG SimCity 3000 Unlimited installer here", 17, YES, nil);
+    dropTitle.alignment = NSTextAlignmentCenter;
+    [zone addSubview:dropTitle];
 
-    NSTextField *status = MakeLabel(NSMakeRect(28, 170, 624, 44), @"", 13, NO, [NSColor secondaryLabelColor]);
-    status.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
-    [page addSubview:status];
+    NSTextField *detail =
+        MakeLabel(NSMakeRect(24, 110, zone.bounds.size.width - 48, 20), @"Choose the offline installer ending in .exe",
+                  13, NO, [NSColor secondaryLabelColor]);
+    detail.alignment = NSTextAlignmentCenter;
+    [zone addSubview:detail];
 
-    NSTextField *footnote =
-        MakeLabel(NSMakeRect(28, 28, 624, 110),
-                  @"The first build takes about 3 minutes and needs roughly 5 GB of free space. The app it makes "
-                  @"contains your own game files, so keep it on this Mac and do not share it.",
-                  12, NO, [NSColor tertiaryLabelColor]);
-    footnote.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
-    [page addSubview:footnote];
-
+    PanelView *chip = [[PanelView alloc] initWithFrame:NSMakeRect((zone.bounds.size.width - 380) / 2, 62, 380, 34)];
+    chip.fillColor = ChipColor();
+    chip.lineColor = LineColor();
+    chip.radius = 8;
+    [zone addSubview:chip];
+    NSString *chipText = name.length ? [NSString stringWithFormat:@"%@ · %@", name, size] : @"No file chosen yet";
+    NSTextField *chosen = MakeLabel(NSMakeRect(10, 7, 360, 20), chipText, 12, NO,
+                                    name.length ? [NSColor labelColor] : [NSColor tertiaryLabelColor]);
+    chosen.alignment = NSTextAlignmentCenter;
+    chosen.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [chip addSubview:chosen];
     self.fileNameLabel = chosen;
-    self.validationLabel = status;
+
+    NSTextField *validation =
+        MakeLabel(NSMakeRect(24, 22, zone.bounds.size.width - 48, 34), status, 12, NO, [NSColor secondaryLabelColor]);
+    validation.autoresizingMask = NSViewWidthSizable;
+    [zone addSubview:validation];
+    self.validationLabel = validation;
+
+    NSButton *choose = [self addSecondaryButtonTo:page
+                                            title:@"Choose…"
+                                           action:@selector(chooseInstaller:)
+                                                x:kMargin
+                                                y:190
+                                            width:120];
+    (void)choose;
+    PrimaryButton *build = [self addPrimaryButtonTo:page
+                                              title:@"Build"
+                                             action:@selector(beginBuild:)
+                                                  x:kPageW - kMargin - 120
+                                                  y:190
+                                              width:120];
+    build.enabled = enabled;
+    build.keyEquivalent = @"\r";
     self.buildButton = build;
 
-    if (self.installerURL != nil) [self refreshInstallerLabels];
-    [self showPage:page];
+    NSTextField *privacy = MakeLabel(NSMakeRect(kMargin + 140, 198, 400, 20), @"Your file stays on this Mac", 12, NO,
+                                     [NSColor secondaryLabelColor]);
+    [page addSubview:privacy];
+
+    NSTextField *footnote =
+        MakeLabel(NSMakeRect(kMargin, 150, kPageW - 2 * kMargin, 40),
+                  @"First build: about 3 minutes and 5 GB of free space. The finished app contains your game files; "
+                  @"keep it on this Mac.",
+                  12, NO, [NSColor tertiaryLabelColor]);
+    [page addSubview:footnote];
+    return page;
 }
 
 - (void)chooseInstaller:(id)__unused sender {
@@ -724,10 +1131,16 @@ static NSString *ExpandPath(NSString *path) {
 }
 
 - (void)refreshInstallerLabels {
-    self.fileNameLabel.stringValue = self.installerURL.path.lastPathComponent ?: @"";
-    self.fileNameLabel.textColor = [NSColor labelColor];
-    self.validationLabel.stringValue = @"";
-    self.buildButton.enabled = NO;
+    NSString *name = self.installerURL.path.lastPathComponent ?: @"";
+    NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:self.installerURL.path
+                                                                                error:NULL];
+    NSString *size = attributes != nil ? HumanSize([attributes fileSize]) : @"";
+    if (self.fileNameLabel != nil) {
+        self.fileNameLabel.stringValue = name.length ? [NSString stringWithFormat:@"%@ · %@", name, size] : @"";
+        self.fileNameLabel.textColor = [NSColor labelColor];
+    }
+    if (self.validationLabel != nil) self.validationLabel.stringValue = @"";
+    if (self.buildButton != nil) self.buildButton.enabled = NO;
 }
 
 - (void)useInstallerAtURL:(NSURL *)url {
@@ -736,7 +1149,8 @@ static NSString *ExpandPath(NSString *path) {
     self.installedAppPath = nil;
     AppendInstallerLog([NSString stringWithFormat:@"installer chosen: %@", url.path]);
     [self refreshInstallerLabels];
-    self.validationLabel.stringValue = [NSString stringWithFormat:@"Checking %@…", url.path.lastPathComponent];
+    if (self.validationLabel != nil)
+        self.validationLabel.stringValue = [NSString stringWithFormat:@"Checking %@…", url.path.lastPathComponent];
 
     __weak InstallerController *weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -745,9 +1159,11 @@ static NSString *ExpandPath(NSString *path) {
       dispatch_async(dispatch_get_main_queue(), ^{
         InstallerController *strongSelf = weakSelf;
         if (strongSelf == nil || strongSelf.installerURL != url) return;
-        strongSelf.validationLabel.stringValue = summary ?: @"";
-        strongSelf.validationLabel.textColor = usable ? [NSColor secondaryLabelColor] : [NSColor systemRedColor];
-        strongSelf.buildButton.enabled = usable;
+        if (strongSelf.validationLabel != nil) {
+            strongSelf.validationLabel.stringValue = summary ?: @"";
+            strongSelf.validationLabel.textColor = usable ? [NSColor secondaryLabelColor] : [NSColor systemRedColor];
+        }
+        if (strongSelf.buildButton != nil) strongSelf.buildButton.enabled = usable;
         AppendInstallerLog(
             [NSString stringWithFormat:@"installer check: %@ (%@)", usable ? @"usable" : @"rejected", summary ?: @""]);
       });
@@ -810,6 +1226,45 @@ static NSString *ExpandPath(NSString *path) {
 
 #pragma mark Build
 
+/* package_app.sh reports nine stages; the window tells that story as six pills. */
+static NSInteger PillForStage(NSInteger step, NSInteger total) {
+    if (total == 9) {
+        if (step <= 3) return 0;
+        if (step == 4) return 1;
+        if (step == 5) return 2;
+        if (step == 6) return 3;
+        if (step == 7) return 4;
+        return 5;
+    }
+    if (total <= 0) return 0;
+    NSInteger pill = (step - 1) * 6 / total;
+    return pill < 0 ? 0 : (pill > 5 ? 5 : pill);
+}
+
+static NSString *StageLead(NSInteger pill) {
+    switch (pill) {
+    case 0:
+        return @"Checking your game installer and the build tools.";
+    case 1:
+        return @"Unpacking the game files from your GOG installer.";
+    case 2:
+        return @"Preparing the native libraries and lifted code.";
+    case 3:
+        return @"Compiling the native Mac app. This usually takes about 3 minutes.";
+    case 4:
+        return @"Packaging the app and its resources.";
+    default:
+        return @"Signing the app for this Mac.";
+    }
+}
+
+static NSArray<NSString *> *StageNames(void) {
+    return @[
+        @"Check game installer", @"Unpack game files", @"Prepare native libraries", @"Compile the game",
+        @"Package the app", @"Sign for this Mac"
+    ];
+}
+
 - (void)beginBuild:(id)__unused sender {
     if (self.installerURL == nil || self.pipeline != nil) return;
     NSString *stageDir =
@@ -820,9 +1275,9 @@ static NSString *ExpandPath(NSString *path) {
     pipeline.stageDir = stageDir;
     self.pipeline = pipeline;
     AppendInstallerLog([NSString stringWithFormat:@"build start: out %@", stageDir]);
-    [self showBuildPage];
-    self.logView.string = @"";
-    self.stageLabel.stringValue = @"Preparing…";
+    [self showPage:[self buildPageAtStage:0 log:@[]]];
+    self.stageCountLabel.stringValue = @"Stage 1 of 6";
+    self.stageLeadLabel.stringValue = StageLead(0);
     self.progress.doubleValue = 0;
     self.logPath = HomePath(@"Library/Logs/Te Taone 3000/installer.log");
 
@@ -833,12 +1288,12 @@ static NSString *ExpandPath(NSString *path) {
       });
     };
     pipeline.onStage = ^(NSInteger step, NSInteger total, NSString *name) {
+      (void)name;
       dispatch_async(dispatch_get_main_queue(), ^{
         InstallerController *strongSelf = weakSelf;
         if (strongSelf == nil) return;
-        strongSelf.stageLabel.stringValue =
-            [NSString stringWithFormat:@"%@ — step %ld of %ld", Capitalized(name), (long)step, (long)total];
-        strongSelf.progress.doubleValue = total > 0 ? (double)step / (double)total : 0;
+        NSInteger pill = PillForStage(step, total);
+        [strongSelf setBuildStage:pill];
       });
     };
     pipeline.onFinish = ^(int status) {
@@ -867,49 +1322,121 @@ static NSString *ExpandPath(NSString *path) {
     });
 }
 
-- (void)showBuildPage {
-    NSView *page = [[NSView alloc] initWithFrame:self.content.bounds];
+- (NSView *)buildPageAtStage:(NSInteger)stage log:(NSArray<NSString *> *)lines {
+    PageView *page = [[PageView alloc] initWithFrame:NSMakeRect(0, 0, kPageW, kPageH)];
 
-    NSTextField *stageLabel = MakeLabel(NSMakeRect(28, 572, 624, 26), @"Preparing…", 15, YES, nil);
-    stageLabel.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
-    [page addSubview:stageLabel];
+    NSTextField *title = MakeLabel(NSMakeRect(kMargin, kPageH - 66, 480, 34), @"Building Te Tāone 3000…", 26, YES, nil);
+    [page addSubview:title];
+    NSTextField *count = MakeLabel(NSMakeRect(kPageW - kMargin - 160, kPageH - 58, 160, 20),
+                                   [NSString stringWithFormat:@"Stage %ld of 6", (long)(stage + 1)], 13, NO,
+                                   [NSColor secondaryLabelColor]);
+    count.alignment = NSTextAlignmentRight;
+    [page addSubview:count];
+    self.stageCountLabel = count;
 
-    NSProgressIndicator *bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(28, 548, 624, 14)];
+    NSTextField *lead = MakeLabel(NSMakeRect(kMargin, kPageH - 96, kPageW - 2 * kMargin, 22), StageLead(stage), 14, NO,
+                                  [NSColor secondaryLabelColor]);
+    [page addSubview:lead];
+    self.stageLeadLabel = lead;
+
+    NSProgressIndicator *bar =
+        [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(kMargin, kPageH - 124, kPageW - 2 * kMargin, 10)];
     bar.style = NSProgressIndicatorStyleBar;
     bar.indeterminate = NO;
     bar.minValue = 0;
     bar.maxValue = 1;
-    bar.doubleValue = 0;
-    bar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    bar.doubleValue = (stage + 0.5) / 6.0;
+    bar.controlSize = NSControlSizeSmall;
     [page addSubview:bar];
+    self.progress = bar;
 
-    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(28, 76, 624, 452)];
+    NSArray<NSString *> *names = StageNames();
+    NSMutableArray<StagePillView *> *pills = [NSMutableArray array];
+    CGFloat pillW = (kPageW - 2 * kMargin - 12) / 2;
+    for (NSInteger i = 0; i < 6; i++) {
+        CGFloat x = kMargin + (i % 2) * (pillW + 12);
+        CGFloat y = 460 - (i / 2) * 42;
+        StagePillView *pill = [[StagePillView alloc] initWithFrame:NSMakeRect(x, y, pillW, 34) name:names[i]];
+        if (i < stage)
+            pill.stageState = 1;
+        else if (i == stage)
+            pill.stageState = 2;
+        [page addSubview:pill];
+        [pills addObject:pill];
+    }
+    self.pills = pills;
+
+    PanelView *details = [[PanelView alloc] initWithFrame:NSMakeRect(kMargin, 152, kPageW - 2 * kMargin, 216)];
+    details.fillColor = ChipColor();
+    details.lineColor = LineColor();
+    [page addSubview:details];
+
+    NSTextField *detailsTitle = MakeLabel(NSMakeRect(14, 194, 200, 20), @"Build details", 12.5, YES, nil);
+    [details addSubview:detailsTitle];
+
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(1, 1, details.bounds.size.width - 2, 180)];
     scroll.hasVerticalScroller = YES;
-    scroll.borderType = NSBezelBorder;
-    scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    scroll.drawsBackground = NO;
+    scroll.borderType = NSNoBorder;
     NSTextView *log = [[NSTextView alloc] initWithFrame:scroll.bounds];
     log.editable = NO;
     log.selectable = YES;
+    log.drawsBackground = NO;
     log.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+    log.textColor = [NSColor labelColor];
     log.verticallyResizable = YES;
     log.horizontallyResizable = NO;
     log.autoresizingMask = NSViewWidthSizable;
     log.textContainer.widthTracksTextView = YES;
     log.textContainer.containerSize = NSMakeSize(scroll.bounds.size.width, CGFLOAT_MAX);
+    log.textContainerInset = NSMakeSize(12, 4);
+    log.string = [lines componentsJoinedByString:@"\n"];
     scroll.documentView = log;
-    [page addSubview:scroll];
+    [details addSubview:scroll];
+    self.logScroll = scroll;
+    self.logView = log;
+
+    NSBox *rule =
+        [[NSBox alloc] initWithFrame:NSMakeRect(0, details.bounds.size.height - 1, details.bounds.size.width, 1)];
+    rule.boxType = NSBoxSeparator;
+    [details addSubview:rule];
+
+    NSButton *toggle = [NSButton buttonWithTitle:@"Hide" target:self action:@selector(toggleBuildLog:)];
+    toggle.frame = NSMakeRect(details.bounds.size.width - 80, 191, 66, 24);
+    toggle.bezelStyle = NSBezelStyleInline;
+    toggle.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
+    toggle.contentTintColor = [NSColor labelColor];
+    [details addSubview:toggle];
+    self.logToggle = toggle;
+
+    NSTextField *footer = MakeLabel(NSMakeRect(kMargin, 100, 420, 20), @"You can keep this window open.", 12, NO,
+                                    [NSColor secondaryLabelColor]);
+    [page addSubview:footer];
 
     NSButton *cancel = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancelBuild:)];
-    cancel.frame = NSMakeRect(28, 26, 110, 34);
+    cancel.frame = NSMakeRect(kPageW - kMargin - 110, 92, 110, 36);
     cancel.bezelStyle = NSBezelStyleRounded;
-    cancel.autoresizingMask = NSViewMaxYMargin;
+    cancel.autoresizingMask = NSViewMinXMargin;
     [page addSubview:cancel];
-
-    self.stageLabel = stageLabel;
-    self.progress = bar;
-    self.logView = log;
     self.cancelButton = cancel;
-    [self showPage:page];
+    return page;
+}
+
+- (void)toggleBuildLog:(id)__unused sender {
+    if (self.logScroll == nil) return;
+    BOOL hide = !self.logScroll.hidden;
+    self.logScroll.hidden = hide;
+    self.logToggle.title = hide ? @"Show" : @"Hide";
+}
+
+- (void)setBuildStage:(NSInteger)stage {
+    if (stage < 0 || stage > 5) return;
+    for (NSInteger i = 0; i < (NSInteger)self.pills.count; i++) {
+        self.pills[(NSUInteger)i].stageState = i < stage ? 1 : (i == stage ? 2 : 0);
+    }
+    self.stageCountLabel.stringValue = [NSString stringWithFormat:@"Stage %ld of 6", (long)(stage + 1)];
+    self.stageLeadLabel.stringValue = StageLead(stage);
+    self.progress.doubleValue = (stage + 0.5) / 6.0;
 }
 
 - (void)appendLogLine:(NSString *)line {
@@ -927,7 +1454,7 @@ static NSString *ExpandPath(NSString *path) {
 - (void)cancelBuild:(id)__unused sender {
     if (self.pipeline == nil) return;
     self.cancelButton.enabled = NO;
-    self.stageLabel.stringValue = @"Cancelling…";
+    self.stageLeadLabel.stringValue = @"Cancelling…";
     [self.pipeline cancel];
 }
 
@@ -937,8 +1464,8 @@ static NSString *ExpandPath(NSString *path) {
     if (status == 0 && pipeline.appPath.length > 0 && IsDirectory(pipeline.appPath)) {
         self.builtAppPath = pipeline.appPath;
         self.progress.doubleValue = 1;
-        self.stageLabel.stringValue = @"Done";
-        [self showDonePage];
+        [self setBuildStage:5];
+        [self showPage:[self donePageWithAppPath:pipeline.appPath installed:NO]];
         return;
     }
     if (pipeline.cancelled) {
@@ -954,26 +1481,7 @@ static NSString *ExpandPath(NSString *path) {
     self.pipeline = nil;
     NSString *raw = message.length > 0 ? message : (pipeline.errorMessage.length > 0 ? pipeline.errorMessage : @"");
     NSString *friendly = [self friendlyMessageFor:raw];
-    self.stageLabel.stringValue = @"Stopped";
-    self.progress.doubleValue = 0;
-    self.cancelButton.enabled = YES;
-
-    __weak InstallerController *weakSelf = self;
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.alertStyle = NSAlertStyleWarning;
-    alert.messageText = @"The build didn't finish";
-    alert.informativeText =
-        [NSString stringWithFormat:@"%@\n\nFull log: %@", friendly,
-                                   self.logPath ?: HomePath(@"Library/Logs/Te Taone 3000/installer.log")];
-    [alert addButtonWithTitle:@"Copy log"];
-    [alert addButtonWithTitle:@"Close"];
-    NSModalResponse response = [alert runModal];
-    if (response == NSAlertFirstButtonReturn) [self copyLogToPasteboard];
-    if (self.pipeline == nil && self.builtAppPath == nil) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-          if (weakSelf.window.isVisible) [weakSelf showDropPage];
-        });
-    }
+    [self showPage:[self errorPageTitle:friendly body:@"Your original game installer hasn't been changed."]];
 }
 
 - (NSString *)friendlyMessageFor:(NSString *)raw {
@@ -1004,63 +1512,120 @@ static NSString *ExpandPath(NSString *path) {
     [pasteboard setString:text.length > 0 ? text : path forType:NSPasteboardTypeString];
 }
 
+- (void)copyLog:(id)__unused sender {
+    [self copyLogToPasteboard];
+}
+
+- (void)revealLog:(id)__unused sender {
+    NSString *path = self.logPath ?: HomePath(@"Library/Logs/Te Taone 3000/installer.log");
+    if (IsFile(path)) [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[ [NSURL fileURLWithPath:path] ]];
+}
+
+- (void)chooseAnotherInstaller:(id)__unused sender {
+    [self showDropPage];
+    [self chooseInstaller:sender];
+}
+
 #pragma mark Done page
 
-- (void)showDonePage {
-    NSView *page = [[NSView alloc] initWithFrame:self.content.bounds];
+- (NSView *)donePageWithAppPath:(NSString *)appPath installed:(BOOL)installed {
+    PageView *page = [[PageView alloc] initWithFrame:NSMakeRect(0, 0, kPageW, kPageH)];
 
-    NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(28, 414, 112, 112)];
-    icon.image = [[NSWorkspace sharedWorkspace] iconForFile:self.builtAppPath ?: @"/"];
+    PanelView *card = [[PanelView alloc] initWithFrame:NSMakeRect(kMargin, kPageH - 36 - 100, 100, 100)];
+    card.fillColor = ChipColor();
+    card.lineColor = LineColor();
+    card.radius = 14;
+    [page addSubview:card];
+    NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(8, 8, 84, 84)];
+    icon.image = InstallerIcon();
     icon.imageScaling = NSImageScaleProportionallyUpOrDown;
-    icon.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:icon];
+    [card addSubview:icon];
 
-    NSTextField *title = MakeLabel(NSMakeRect(160, 486, 492, 34), @"Te Tāone 3000 is ready", 24, YES, nil);
-    title.autoresizingMask = NSViewMinYMargin;
+    NSTextField *title = MakeLabel(NSMakeRect(160, kPageH - 36 - 36, 520, 38), @"Te Tāone 3000 is ready", 26, YES, nil);
     [page addSubview:title];
+    NSTextField *lead = MakeLabel(NSMakeRect(160, kPageH - 36 - 66, 520, 24),
+                                  @"Your city is built. Open it now, or keep it with your other apps.", 15, NO,
+                                  [NSColor secondaryLabelColor]);
+    [page addSubview:lead];
 
-    NSTextField *body =
-        MakeLabel(NSMakeRect(160, 420, 492, 62),
-                  @"Your game is built. Move the app to Applications to keep it with your other apps, or open it "
-                  @"straight away.",
-                  13, NO, [NSColor secondaryLabelColor]);
-    body.autoresizingMask = NSViewMinYMargin;
-    [page addSubview:body];
-
-    NSButton *move = [NSButton buttonWithTitle:@"Move to Applications"
-                                        target:self
-                                        action:@selector(moveToApplications:)];
-    move.frame = NSMakeRect(28, 300, 200, 36);
-    move.bezelStyle = NSBezelStyleRounded;
+    PrimaryButton *move = [self addPrimaryButtonTo:page
+                                             title:installed ? @"Moved ✓" : @"Move to Applications"
+                                            action:@selector(moveToApplications:)
+                                                 x:kMargin
+                                                 y:440
+                                             width:200];
     move.keyEquivalent = @"\r";
-    [page addSubview:move];
-
-    NSButton *reveal = [NSButton buttonWithTitle:@"Show in Finder" target:self action:@selector(revealInFinder:)];
-    reveal.frame = NSMakeRect(240, 300, 160, 36);
-    reveal.bezelStyle = NSBezelStyleRounded;
-    [page addSubview:reveal];
-
-    NSButton *open = [NSButton buttonWithTitle:@"Open" target:self action:@selector(openApp:)];
-    open.frame = NSMakeRect(412, 300, 120, 36);
-    open.bezelStyle = NSBezelStyleRounded;
-    [page addSubview:open];
-
-    NSTextField *reminder =
-        MakeLabel(NSMakeRect(28, 210, 624, 66),
-                  @"This app contains your own game files, so keep it on this Mac and don't share or upload it. "
-                  @"Your saved cities and settings stay in ~/Library/Application Support/Te Taone 3000/.",
-                  12, NO, [NSColor secondaryLabelColor]);
-    [page addSubview:reminder];
-
-    NSTextField *path =
-        MakeLabel(NSMakeRect(28, 150, 624, 40), self.builtAppPath ?: @"", 11, NO, [NSColor tertiaryLabelColor]);
-    path.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    path.stringValue = self.installedAppPath.length > 0 ? self.installedAppPath : (self.builtAppPath ?: @"");
-    [page addSubview:path];
-
-    self.donePathLabel = path;
+    move.enabled = !installed;
     self.moveButton = move;
-    [self showPage:page];
+    [self addSecondaryButtonTo:page
+                         title:@"Show in Finder"
+                        action:@selector(revealInFinder:)
+                             x:kMargin + 212
+                             y:440
+                         width:160];
+    [self addSecondaryButtonTo:page title:@"Open" action:@selector(openApp:) x:kMargin + 384 y:440 width:120];
+
+    PanelView *panel = [[PanelView alloc] initWithFrame:NSMakeRect(kMargin, 196, kPageW - 2 * kMargin, 224)];
+    [page addSubview:panel];
+    NSTextField *panelTitle = MakeLabel(NSMakeRect(22, 188, 300, 22), @"Before you play", 15, YES, nil);
+    [panel addSubview:panelTitle];
+
+    [self addShortcutRowTo:panel x:22 y:152 keys:@"⌘ Return" description:@"Fullscreen" width:260];
+    [self addShortcutRowTo:panel x:22 y:114 keys:@"P" description:@"Pause or resume" width:260];
+    [self addShortcutRowTo:panel x:22 y:78 keys:@"W A S D" description:@"Move the camera" width:260];
+    [self addShortcutRowTo:panel
+                         x:344
+                         y:158
+                      keys:@"⌘ ,"
+               description:@"Settings: resolution, scaling, text, camera, autosave, speed keys and simulation options"
+                     width:290];
+    [self addShortcutRowTo:panel x:344 y:114 keys:@"1–4" description:@"Set game speed" width:290];
+    [self addShortcutRowTo:panel x:344 y:78 keys:@"Q E" description:@"Turn the camera" width:290];
+
+    NSMutableAttributedString *gate =
+        RichText(@"If macOS blocks the game:", NSFontWeightSemibold, 12, [NSColor labelColor]);
+    AppendRich(gate,
+               @" right-click it and choose Open, or go to System Settings → Privacy & Security → Open Anyway. "
+               @"You only need to do this once.",
+               NSFontWeightRegular, 12, [NSColor secondaryLabelColor]);
+    NSTextField *gatekeeper = MakeRichLabel(NSMakeRect(22, 20, panel.bounds.size.width - 44, 50), gate);
+    [panel addSubview:gatekeeper];
+
+    NSView *bar = [[NSView alloc] initWithFrame:NSMakeRect(kMargin + 1, 130, 3, 48)];
+    bar.wantsLayer = YES;
+    bar.layer.backgroundColor = TealColor().CGColor;
+    [page addSubview:bar];
+    NSTextField *keep = MakeLabel(NSMakeRect(kMargin + 18, 132, kPageW - 2 * kMargin - 20, 48),
+                                  @"This app contains your copy of the game. Please keep it on this Mac and "
+                                  @"don't share or upload it. Your saves and settings stay in your user folder.",
+                                  12, NO, [NSColor secondaryLabelColor]);
+    [page addSubview:keep];
+
+    self.installedAppPath = installed ? appPath : nil;
+    self.builtAppPath = installed ? nil : appPath;
+    return page;
+}
+
+- (void)addShortcutRowTo:(NSView *)panel
+                       x:(CGFloat)x
+                       y:(CGFloat)y
+                    keys:(NSString *)keys
+             description:(NSString *)description
+                   width:(CGFloat)width {
+    NSDictionary *attrs = @{NSFontAttributeName : [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold]};
+    CGFloat keyW = MAX(24, [keys sizeWithAttributes:attrs].width + 12);
+    KeycapView *cap = [[KeycapView alloc] initWithFrame:NSMakeRect(x, y, keyW, 20) text:keys];
+    [panel addSubview:cap];
+    CGFloat labelH = description.length > 60 ? 40 : 18;
+    NSTextField *label = MakeLabel(NSMakeRect(x + keyW + 8, y + 2, width - keyW - 8, labelH), description, 12, NO,
+                                   [NSColor secondaryLabelColor]);
+    [panel addSubview:label];
+}
+
+- (void)showDonePage {
+    [self showPage:[self donePageWithAppPath:(self.installedAppPath.length > 0 ? self.installedAppPath
+                                                                               : self.builtAppPath)
+                                   installed:self.installedAppPath.length > 0]];
 }
 
 - (void)moveToApplications:(id)__unused sender {
@@ -1070,6 +1635,7 @@ static NSString *ExpandPath(NSString *path) {
     NSString *destination = [root stringByAppendingPathComponent:[kAppName stringByAppendingString:@".app"]];
     self.moveButton.enabled = NO;
     self.moveButton.title = @"Moving…";
+    [self.moveButton setNeedsDisplay:YES];
 
     __weak InstallerController *weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1077,8 +1643,8 @@ static NSString *ExpandPath(NSString *path) {
       dispatch_async(dispatch_get_main_queue(), ^{
         InstallerController *strongSelf = weakSelf;
         if (strongSelf == nil) return;
-        strongSelf.moveButton.enabled = YES;
         if (problem != nil) {
+            strongSelf.moveButton.enabled = YES;
             strongSelf.moveButton.title = @"Move to Applications";
             NSAlert *alert = [[NSAlert alloc] init];
             alert.messageText = @"Couldn't move the app";
@@ -1087,8 +1653,8 @@ static NSString *ExpandPath(NSString *path) {
             return;
         }
         strongSelf.installedAppPath = destination;
+        strongSelf.builtAppPath = nil;
         strongSelf.moveButton.title = @"Moved ✓";
-        if (strongSelf.donePathLabel != nil) strongSelf.donePathLabel.stringValue = destination;
       });
     });
 }
@@ -1147,7 +1713,7 @@ static NSString *ExpandPath(NSString *path) {
                                    @"  set box to POSIX file \"%@\"\n"
                                    @"  set a to make new alias file at box to (POSIX file \"%@\")\n"
                                    @"  set name of a to \"%@.app\"\n"
-                                   @"  set b to make new alias file at box to (POSIX file \"/Applications\")\n"
+                                   @"  set b to make alias file at box to (POSIX file \"/Applications\")\n"
                                    @"  set name of b to \"Applications\"\n"
                                    @"end tell",
                                    escapedFolder, escapedFolder, escapedApp, kAppName];
@@ -1163,7 +1729,148 @@ static NSString *ExpandPath(NSString *path) {
     [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:folder]];
 }
 
+#pragma mark Error page
+
+- (NSView *)errorPageTitle:(NSString *)title body:(NSString *)body {
+    PageView *page = [[PageView alloc] initWithFrame:NSMakeRect(0, 0, kPageW, kPageH)];
+    [self addHeroTo:page
+              title:@"The build didn't finish"
+               lead:@"Your original game installer hasn't been changed."
+           iconSize:68];
+
+    PanelView *message = [[PanelView alloc] initWithFrame:NSMakeRect(kMargin, 404, kPageW - 2 * kMargin, 112)];
+    message.fillColor = WarnPanelColor();
+    message.lineColor = WarnLineColor();
+    [page addSubview:message];
+    NSTextField *what = MakeLabel(NSMakeRect(18, 74, message.bounds.size.width - 36, 22), title, 14, YES, nil);
+    [message addSubview:what];
+    NSString *detail = body.length > 0 ? body
+                                       : @"Choose SimCity 3000 Unlimited version 2.0.949(a), then try again. Your "
+                                         @"build log can help if the problem continues.";
+    NSTextField *why = MakeLabel(NSMakeRect(18, 16, message.bounds.size.width - 36, 52), detail, 12, NO,
+                                 [NSColor secondaryLabelColor]);
+    [message addSubview:why];
+
+    NSString *path = self.logPath ?: HomePath(@"Library/Logs/Te Taone 3000/installer.log");
+    NSString *shown = [path stringByReplacingOccurrencesOfString:NSHomeDirectory() withString:@"~"];
+    NSTextField *log = MakeLabel(NSMakeRect(kMargin, 368, kPageW - 2 * kMargin, 20),
+                                 [NSString stringWithFormat:@"Log: %@", shown], 11, NO, [NSColor secondaryLabelColor]);
+    log.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [page addSubview:log];
+
+    [self addSecondaryButtonTo:page title:@"Copy log" action:@selector(copyLog:) x:kMargin y:304 width:104];
+    NSButton *show = [NSButton buttonWithTitle:@"Show log in Finder" target:self action:@selector(revealLog:)];
+    show.frame = NSMakeRect(kMargin + 120, 304, 190, kButtonH);
+    show.bordered = NO;
+    show.contentTintColor = TealColor();
+    [page addSubview:show];
+    [self addPrimaryButtonTo:page
+                       title:@"Choose another installer"
+                      action:@selector(chooseAnotherInstaller:)
+                           x:kPageW - kMargin - 208
+                           y:304
+                       width:208];
+    return page;
+}
+
 @end
+
+#pragma mark - Snapshot mode
+
+static NSBitmapImageRep *CaptureView(NSView *view) {
+    view.frame = NSMakeRect(0, 0, kPageW, kPageH);
+    [view layoutSubtreeIfNeeded];
+    NSBitmapImageRep *captured = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:captured];
+    NSBitmapImageRep *target = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                       pixelsWide:(NSInteger)kPageW
+                                                                       pixelsHigh:(NSInteger)kPageH
+                                                                    bitsPerSample:8
+                                                                  samplesPerPixel:4
+                                                                         hasAlpha:YES
+                                                                         isPlanar:NO
+                                                                   colorSpaceName:NSCalibratedRGBColorSpace
+                                                                      bytesPerRow:0
+                                                                     bitsPerPixel:0];
+    NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:target];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:context];
+    [captured drawInRect:NSMakeRect(0, 0, kPageW, kPageH)];
+    [NSGraphicsContext restoreGraphicsState];
+    return target;
+}
+
+static BOOL WritePNG(NSView *view, NSString *path) {
+    NSBitmapImageRep *rep = CaptureView(view);
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{NSImageCompressionFactor : @1.0}];
+    return png != nil && [png writeToFile:path atomically:YES];
+}
+
+static int RunSnapshot(NSArray<NSString *> *argv) {
+    NSString *dir = ValueForOption(argv, @"--snapshot");
+    if (dir.length == 0) {
+        fprintf(stderr, "usage: TeTaoneInstaller --snapshot <dir>\n");
+        return 2;
+    }
+    NSString *out = ExpandPath(dir);
+    [[NSFileManager defaultManager] createDirectoryAtPath:out
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:NULL];
+
+    [NSApplication sharedApplication];
+    InstallerController *controller = [[InstallerController alloc] init];
+    controller.logPath = HomePath(@"Library/Logs/Te Taone 3000/installer.log");
+
+    NSArray<NSString *> *samples = @[
+        @"Checking GOG release 2.0.949(a)…", @"Game files verified.", @"Configuring native arm64 build…",
+        @"Compiling Te Tāone 3000 · 63%"
+    ];
+
+    int failures = 0;
+    for (NSString *appearanceName in @[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]) {
+        NSAppearance *appearance = [NSAppearance appearanceNamed:appearanceName];
+        NSApp.appearance = appearance;
+        NSString *suffix = [appearanceName isEqualToString:NSAppearanceNameDarkAqua] ? @"dark" : @"light";
+
+        NSArray<NSDictionary<NSString *, id> *> *states = @[
+            @{@"name" : @"welcome", @"view" : [controller welcomePageMissing:NO]},
+            @{@"name" : @"missing", @"view" : [controller welcomePageMissing:YES]},
+            @{
+                @"name" : @"drop",
+                @"view" : [controller dropPageWithName:@"setup_simcity_3000_unlimited_2.0.949(a).exe"
+                                                  size:@"650 MB"
+                                                status:@"GOG 2.0.949(a) installer · 650 MB · ready to build"
+                                               enabled:YES]
+            },
+            @{@"name" : @"building", @"view" : [controller buildPageAtStage:3 log:samples]},
+            @{
+                @"name" : @"done",
+                @"view" : [controller donePageWithAppPath:@"/Applications/Te Tāone 3000.app" installed:NO]
+            },
+            @{
+                @"name" : @"error",
+                @"view" :
+                    [controller errorPageTitle:@"That doesn't look like the GOG offline installer."
+                                          body:@"Choose SimCity 3000 Unlimited version 2.0.949(a), then try again. "
+                                               @"Your build log can help if the problem continues."]
+            },
+        ];
+        for (NSDictionary<NSString *, id> *state in states) {
+            NSView *view = state[@"view"];
+            view.appearance = appearance;
+            NSString *file = [NSString stringWithFormat:@"%@-%@.png", state[@"name"], suffix];
+            NSString *path = [out stringByAppendingPathComponent:file];
+            if (!WritePNG(view, path)) {
+                fprintf(stderr, "snapshot failed: %s\n", path.UTF8String);
+                failures++;
+            } else {
+                printf("snapshot %s\n", path.UTF8String);
+            }
+        }
+    }
+    return failures == 0 ? 0 : 1;
+}
 
 #pragma mark - CLI
 
@@ -1219,6 +1926,7 @@ int main(int argc, const char *argv[]) {
             [arguments addObject:[NSString stringWithUTF8String:argv[i]] ?: @""];
         }
         if ([arguments containsObject:@"--cli"]) return RunCLI(arguments);
+        if ([arguments containsObject:@"--snapshot"]) return RunSnapshot(arguments);
 
         NSApplication *application = [NSApplication sharedApplication];
         [application setActivationPolicy:NSApplicationActivationPolicyRegular];

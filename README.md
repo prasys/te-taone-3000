@@ -34,16 +34,30 @@ Te Tāone is te reo Māori for "the town" or "the city", and the project is made
 - Homebrew, only if you build with the Terminal method below: `brew install cmake ninja sdl3 innoextract`
 - About 5 GB of free disk space and about 3 minutes for the first build. The space covers the installer, a build cache of roughly 1.8 GB and the 754 MB app.
 
-## Install
+## Install Te Tāone 3000
 
-### Easiest way: the installer app
+**Bring your own GOG copy. Build and play on this Mac.**
 
-Get `TeTaone3000-Installer.dmg` and double-click it. Drag **Te Tāone 3000 Installer** into Applications (it works from the disk image too), then open it.
+### Three steps to your first city
 
-1. The first window checks your Mac. If Apple's Xcode Command Line Tools are missing it explains why they're needed and has an **Install Command Line Tools** button; click **Check again** when Apple's download finishes. Nothing else is needed: the installer carries its own cmake, ninja, innoextract, SDL3 and Python wheels, and it never touches Homebrew.
-2. Drag your GOG SimCity 3000 Unlimited installer (the `.exe` from your GOG library) onto the drop zone, or click **Choose…**. It checks the file before starting and tells you if it's a different game or build.
-3. Click **Build**. The window shows the current stage, a progress bar and the full log. The first build takes about 3 minutes and needs about 5 GB of free space; later builds reuse the same cache in `~/Library/Caches/te-taone-3000/` and take seconds. **Cancel** stops a build cleanly.
-4. When it says **Te Tāone 3000 is ready**, click **Move to Applications** (or **Show in Finder** to drag it yourself). **Open** starts the game.
+1. **Open the installer.** Get `TeTaone3000-Installer.dmg` (download it, or build it with `bash tools/build_installer.sh`), open it, then drag **Te Tāone 3000 Installer** to Applications. Open it. If macOS asks, allow it to open; it is signed locally.
+2. **Choose your GOG copy.** Drop the SimCity 3000 Unlimited offline installer (the `.exe` from your GOG library) on the window, or choose it in the app. It checks the file before starting and tells you if it's a different game or build.
+3. **Build and open.** Choose **Build**. Allow about 3 minutes and 5 GB the first time; then open the finished app. **Move to Applications** keeps it with your other apps, and later builds reuse the cache in `~/Library/Caches/te-taone-3000/`.
+
+The installer app carries its own cmake, ninja, innoextract, SDL3 and Python wheels. It needs Apple's free Xcode Command Line Tools and offers to install them; you don't need the full Xcode app, Homebrew or a Terminal setup.
+
+### Before you play
+
+- **⌘ Return** — Fullscreen
+- **⌘ ,** — Settings: resolution, scaling, text, camera, autosave, speed keys and simulation options
+- **P** — Pause or resume
+- **1–4** — Set game speed
+- **W A S D** — Move the camera
+- **Q E** — Turn the camera
+
+**If macOS blocks the game:** right-click it and choose **Open**, or go to System Settings → Privacy & Security → Open Anyway. You only need to do this once.
+
+Your built app contains your game files. Keep it on this Mac; don't share or upload it. Saves and settings stay in your user folder.
 
 If something goes wrong, the installer shows a plain-English message, copies the full log for you and points at `~/Library/Logs/Te Taone 3000/installer.log`.
 

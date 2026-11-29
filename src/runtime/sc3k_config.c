@@ -257,6 +257,7 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->speed_keys = 1;
     cfg->autosave_minutes = 10;
     cfg->autosave_slots = 3;
+    cfg->first_run_hint_shown = 0;
 }
 
 void sc3k_config_apply_preset(sc3k_config_t *cfg, sc3k_preset_t preset) {
@@ -321,7 +322,7 @@ sc3k_config_t *sc3k_config_global(void) {
     return &g_cfg;
 }
 
-enum { SEC_NONE, SEC_GRAPHICS, SEC_CAMERA, SEC_MODS, SEC_AUDIO, SEC_RUNTIME, SEC_DIAGNOSTICS, SEC_GAME };
+enum { SEC_NONE, SEC_GRAPHICS, SEC_CAMERA, SEC_MODS, SEC_AUDIO, SEC_RUNTIME, SEC_DIAGNOSTICS, SEC_GAME, SEC_UI };
 
 static void set_hud_scale(sc3k_config_t *cfg, const char *v) {
     float f;
@@ -465,6 +466,11 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
             i = parse_bool(v);
             if (i >= 0) cfg->permissive = i;
         }
+    } else if (sec == SEC_UI) {
+        if (!strcasecmp(key, "first_run_hint_shown")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->first_run_hint_shown = i;
+        }
     } else if (sec == SEC_DIAGNOSTICS) {
         if (!strcasecmp(key, "dump_frames")) {
             snprintf(cfg->dump_frames, sizeof cfg->dump_frames, "%s", v);
@@ -491,6 +497,7 @@ static int section_of(const char *s) {
     if (!strcasecmp(s, "game")) return SEC_GAME;
     if (!strcasecmp(s, "runtime")) return SEC_RUNTIME;
     if (!strcasecmp(s, "diagnostics")) return SEC_DIAGNOSTICS;
+    if (!strcasecmp(s, "ui")) return SEC_UI;
     return SEC_NONE;
 }
 
@@ -617,6 +624,7 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
     if (fprintf(f, "\n[game]\nspeed_keys = %d\nautosave_minutes = %d\nautosave_slots = %d\n", cfg->speed_keys ? 1 : 0,
                 cfg->autosave_minutes, cfg->autosave_slots) < 0)
         bad = 1;
+    if (fprintf(f, "\n[ui]\nfirst_run_hint_shown = %d\n", cfg->first_run_hint_shown ? 1 : 0) < 0) bad = 1;
     if (fflush(f) != 0) bad = 1;
     if (fsync(fileno(f)) != 0) bad = 1;
     if (fclose(f) != 0) bad = 1;

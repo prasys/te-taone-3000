@@ -667,6 +667,46 @@ static NSImage *bundle_app_icon(NSString *__strong *source) {
     return nil;
 }
 
+/* Main thread only, after the game window is on screen. Headless and frame-dump runs never call it. */
+void sc3k_macos_ui_show_first_run_hint(void) {
+    if (!ui_available()) return;
+    sc3k_config_t *cfg = sc3k_config_global();
+    if (cfg == nullptr || cfg->first_run_hint_shown || cfg->dump_frames[0] != '\0') return;
+    static bool scheduled = false;
+    if (scheduled) return;
+    scheduled = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      @autoreleasepool {
+          if (cfg->first_run_hint_shown) return;
+          /* Persist as it appears: quitting with the sheet still open must not nag again next launch. */
+          cfg->first_run_hint_shown = 1;
+          if (sc3k_config_save(cfg, sc3k_user_dir()) != 0)
+              fprintf(stderr, "[ui] could not save %s/%s\n", sc3k_user_dir(), SC3K_CONFIG_FILE);
+          fprintf(stderr, "[ui] first-run hint shown\n");
+          NSAlert *alert = [[NSAlert alloc] init];
+          alert.alertStyle = NSAlertStyleInformational;
+          alert.messageText = @"Quick keys: ⌘ Return for fullscreen · ⌘ , for Settings";
+          [alert addButtonWithTitle:@"Got it"];
+          void (^done)(NSModalResponse) = ^(NSModalResponse response) {
+            (void)response;
+          };
+          NSWindow *host = nil;
+          for (NSWindow *window in NSApp.windows) {
+              if (window.isVisible && ![window isKindOfClass:[NSPanel class]]) {
+                  host = window;
+                  break;
+              }
+          }
+          if (host != nil) {
+              [alert beginSheetModalForWindow:host completionHandler:done];
+          } else {
+              [alert runModal];
+              done(NSAlertFirstButtonReturn);
+          }
+      }
+    });
+}
+
 void sc3k_macos_ui_set_app_icon(void) {
     if (!ui_available()) return;
     on_main(^{

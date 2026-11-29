@@ -303,17 +303,86 @@ APP_SIZE="$(du -sh "$OUT/$APP_LABEL.app" | cut -f1)"
 log "installer app: $OUT/$APP_LABEL.app ($APP_SIZE)"
 
 if ((MAKE_DMG)); then
+    step "disk image"
+    bash "$ROOT/installer/make_dmg_background.sh" "$ROOT/docs/images" ||
+        die "the disk-image backdrop did not render"
     DMGROOT="$WORK/dmg"
     rm -rf "$DMGROOT"
-    mkdir -p "$DMGROOT"
+    mkdir -p "$DMGROOT/.background"
     ditto "$OUT/$APP_LABEL.app" "$DMGROOT/$APP_LABEL.app"
     ln -s /Applications "$DMGROOT/Applications"
     cp "$ROOT/installer/ReadMeFirst.txt" "$DMGROOT/Read me first.txt"
+    cp "$ROOT/docs/images/dmg-background.png" "$DMGROOT/.background/dmg-background.png"
+    cp "$ROOT/docs/images/dmg-background@2x.png" "$DMGROOT/.background/dmg-background@2x.png"
+
+    # Build a writable image first so Finder can store the icon layout, then compress it.
+    RW_DMG="$WORK/TeTaone3000-Installer-rw.dmg"
+    rm -f "$RW_DMG"
+    hdiutil create -quiet -volname "$APP_LABEL" -srcfolder "$DMGROOT" -ov -format UDRW "$RW_DMG" >/dev/null ||
+        die "hdiutil could not create the writable disk image"
+    # Attach under /Volumes so Finder sees the real volume name (a custom mount point becomes the name).
+    ATTACH_OUT=$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG") ||
+        die "hdiutil could not attach the writable disk image"
+    MOUNT=$(printf '%s\n' "$ATTACH_OUT" | awk -F '\t' '/\/Volumes\// {print $NF; exit}')
+    [[ -n "$MOUNT" && -d "$MOUNT" ]] || die "hdiutil did not report a mount point"
+
+    LAYOUT_OK=0
+    DISK_NAME="$(basename "$MOUNT")"
+    LAYOUT_SCRIPT=$(cat <<EOF
+tell application "Finder"
+  tell disk "$DISK_NAME"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {200, 140, 1120, 650}
+    set viewOptions to the icon view options of container window
+    set arrangement of viewOptions to not arranged
+    set icon size of viewOptions to 128
+    set text size of viewOptions to 12
+    set background picture of viewOptions to file ".background:dmg-background.png"
+    set position of item "$APP_LABEL.app" of container window to {220, 155}
+    set position of item "Applications" of container window to {700, 155}
+    set position of item "Read me first.txt" of container window to {220, 400}
+    update without registering applications
+    delay 1
+    close
+  end tell
+end tell
+EOF
+)
+    if command -v osascript >/dev/null 2>&1; then
+        # Bound the Finder call: automation permissions or a missing WindowServer must not hang CI.
+        osascript -e "$LAYOUT_SCRIPT" >/dev/null 2>&1 &
+        OSA_PID=$!
+        for _ in $(seq 1 45); do
+            kill -0 "$OSA_PID" 2>/dev/null || break
+            sleep 1
+        done
+        if kill -0 "$OSA_PID" 2>/dev/null; then
+            kill "$OSA_PID" 2>/dev/null || true
+            wait "$OSA_PID" 2>/dev/null || true
+            log "Finder layout timed out; building a plain disk image instead"
+        elif wait "$OSA_PID"; then
+            LAYOUT_OK=1
+        else
+            log "Finder layout unavailable here; building a plain disk image instead"
+        fi
+    fi
+
+    sync
+    hdiutil detach -quiet "$MOUNT" -force >/dev/null 2>&1 || hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
     rm -f "$OUT/$DMG_NAME"
-    hdiutil create -quiet -volname "$APP_LABEL" -srcfolder "$DMGROOT" -ov -format UDZO "$OUT/$DMG_NAME" >/dev/null ||
-        die "hdiutil could not create the disk image"
+    if ((LAYOUT_OK)); then
+        hdiutil convert -quiet "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$OUT/$DMG_NAME" >/dev/null ||
+            die "hdiutil could not compress the disk image"
+    else
+        hdiutil create -quiet -volname "$APP_LABEL" -srcfolder "$DMGROOT" -ov -format UDZO "$OUT/$DMG_NAME" >/dev/null ||
+            die "hdiutil could not create the disk image"
+    fi
+    rm -f "$RW_DMG"
     DMG_SIZE="$(du -h "$OUT/$DMG_NAME" | cut -f1)"
-    log "disk image: $OUT/$DMG_NAME ($DMG_SIZE)"
+    log "disk image: $OUT/$DMG_NAME ($DMG_SIZE)$([[ $LAYOUT_OK == 1 ]] && echo ' with Finder layout' || echo ' without Finder layout')"
 fi
 
 printf '\n==> Done: %s (%s)\n' "$OUT/$APP_LABEL.app" "$APP_SIZE"

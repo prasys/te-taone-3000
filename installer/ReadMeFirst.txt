@@ -2,8 +2,8 @@ Te Tāone 3000 Installer
 =======================
 
 This installer turns your own GOG copy of SimCity 3000 Unlimited into a native Mac app.
-No Homebrew, no Xcode, no Terminal work: the only thing it needs is Apple's free
-Xcode Command Line Tools, and it offers to install them for you.
+No Homebrew and no Terminal work: the only thing it needs is Apple's free Xcode
+Command Line Tools (not the full Xcode app), and it offers to install them for you.
 
 How to use it
 -------------

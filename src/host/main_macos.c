@@ -619,6 +619,7 @@ void sc3k_macos_ui_install(void) {}
 void sc3k_macos_ui_open_settings(void) {}
 void sc3k_macos_ui_sync(void) {}
 void sc3k_macos_ui_set_app_icon(void) {}
+void sc3k_macos_ui_show_first_run_hint(void) {}
 void sc3k_macos_display_area(int *w, int *h) {
     *w = 0, *h = 0;
 }
@@ -734,6 +735,7 @@ static int open_window(const sc3k_config_t *cfg) {
     update_drawable();
     sc3k_macos_ui_install();
     sc3k_macos_ui_set_app_icon();
+    if (cfg->dump_frames[0] == '\0') sc3k_macos_ui_show_first_run_hint();
     if (cfg->fullscreen) sc3k_host_set_fullscreen(1);
     return 0;
 }

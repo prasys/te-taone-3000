@@ -619,6 +619,36 @@ static void check_game_settings(void) {
     rmdir(dir);
 }
 
+static void check_first_run_hint(void) {
+    sc3k_config_t c;
+    sc3k_config_defaults(&c);
+    CHECK(c.first_run_hint_shown == 0, "first-run hint starts unseen");
+
+    char dir_tmpl[] = "/tmp/sc3k-cfg-ui.XXXXXX";
+    char *dir = mkdtemp(dir_tmpl);
+    CHECK(dir != NULL, "ui mkdtemp succeeds");
+    if (!dir) return;
+    c.first_run_hint_shown = 1;
+    CHECK(sc3k_config_save(&c, dir) == 0, "save first-run hint");
+    sc3k_config_t loaded;
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load first-run hint");
+    CHECK(loaded.first_run_hint_shown == 1, "round-trip first-run hint");
+
+    char ini_path[512];
+    snprintf(ini_path, sizeof ini_path, "%s/%s", dir, SC3K_CONFIG_FILE);
+    FILE *f = fopen(ini_path, "w");
+    if (f) {
+        fprintf(f, "[ui]\nfirst_run_hint_shown = sometimes\n");
+        fclose(f);
+    }
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load bad first-run hint");
+    CHECK(loaded.first_run_hint_shown == 0, "invalid first-run hint ignored");
+    unlink(ini_path);
+    rmdir(dir);
+}
+
 static void expect_res(int rw, int rh, int dw, int dh, int ew, int eh, const char *what) {
     int w = -1, h = -1;
     sc3k_config_snap_resolution(rw, rh, dw, dh, &w, &h);
@@ -686,6 +716,7 @@ int main(void) {
     check_env_camera_mods();
     check_dump_frames();
     check_ini_roundtrip();
+    check_first_run_hint();
 
     sc3k_config_t *global = sc3k_config_global();
     CHECK(global != NULL, "global config available");

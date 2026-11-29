@@ -80,6 +80,7 @@ typedef struct {
     int speed_keys;
     int autosave_minutes; /* 0 = off */
     int autosave_slots;
+    int first_run_hint_shown; /* one-time quick-keys sheet in the native UI */
     char dump_frames[128];
     char dump_dir[256];
 } sc3k_config_t;
