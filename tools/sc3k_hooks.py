@@ -55,6 +55,12 @@ void sc3k_mod_siren_position(uint32_t actor_va, uint32_t vehicle_va);
 void sc3k_mod_siren_state(uint32_t actor_va, uint32_t vehicle_va, uint32_t state);
 void sc3k_mod_siren_remove(uint32_t actor_va, uint32_t vehicle_va);
 void sc3k_mod_siren_started(uint32_t actor_va);
+uint32_t hle_vm_readable_bytes(uint32_t guest_va);
+float sc3k_mod_spr_budget(void);
+uint32_t sc3k_mod_spr_sleep_us(void);
+float sc3k_mod_hwy_speed(float original);
+int sc3k_mod_nopause_window(int opening);
+int sc3k_mod_nopause_city_view(int holding);
 void sc3k_mod_ticker_paint(uint32_t ticker_va);
 uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count);
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);
@@ -246,6 +252,23 @@ def spr_hooks():
     hs += [sub('spr.sim.anim_rate.%x' % r, m, r, ('fp_push(0.0);', 'fp_push(sc3k_mod_sim_scroll_anim_rate());'))
            for r in (0x43DE7, 0x43F60, 0x44003)]
     hs.append(ins('entry', 'spr.view.world_rect', m, 0x0DB86, 'sc3k_glyphs_capture_world_view(ecx);'))
+    hs += [
+        sub('spr.loader.budget', m, 0x08AAF,
+            ('(double)*(float*)ADDR(esi + 0x3D4)', '(double)sc3k_mod_spr_budget()')),
+        sub('spr.loader.sleep', m, 0x08CD5,
+            ('PUSH32(esp, 0x4E20u);', 'PUSH32(esp, sc3k_mod_spr_sleep_us());')),
+        sub('spr.imgref.first', m, 0x12BF4, ('RECOMP_ICALL(MEM32(edx + 0x4));', '{ }')),
+        sub('spr.imgref.second', m, 0x12C62, ('RECOMP_ICALL(MEM32(edx + 0x4));', '{ }')),
+    ]
+    hs += [sub('spr.nullimg.%s' % tag, m, call_rva,
+               ('RECOMP_CALL(sub_%08X);' % target,
+                '{ if (!ecx || hle_vm_readable_bytes(ecx) < 12u || !MEM32(ecx + 8u)) eax = 0; '
+                'else RECOMP_CALL(sub_%08X); }' % target))
+           for tag, call_rva, target in (('prepare', 0x15A0, 0x00B915A8),
+                                         ('unprepare', 0x15D2, 0x00B915DA))]
+    hs.append(sub('strtsim.hwy_speed', 'STRTSIM.DLL', 0x1DDC8,
+                  ('fp_push(*(float*)&MEM32(ecx + 0x24));',
+                   'fp_push(sc3k_mod_hwy_speed(*(float*)&MEM32(ecx + 0x24)));')))
     return hs
 
 
@@ -261,6 +284,24 @@ def misc_hooks():
     ] + [
         ins('entry', 'ticker.paint.%s' % m.split('.')[0].lower(), m, r, 'sc3k_mod_ticker_paint(ecx);')
         for m, r in (('SC3U.exe', 0x446B2), ('GZWIND.DLL', 0x1D72B))
+    ] + [
+        sub('nopause.window.%s' % hid, mod, r,
+            (call, '{ if (!sc3k_mod_nopause_window(%d)) %s }' % (opening, call)))
+        for hid, mod, r, opening, call in (
+            ('budget.open', 'SIMMISC.DLL', 0x0C28E, 1, 'RECOMP_ICALL(MEM32(eax + 0x21C));'),
+            ('budget.close', 'SIMMISC.DLL', 0x0C2FB, 0, 'RECOMP_ICALL(MEM32(eax + 0x220));'),
+            ('prefs.open', 'SIMUI.DLL', 0x10A7E, 1, 'RECOMP_ICALL(MEM32(edx + 0x21C));'),
+            ('prefs.close', 'SIMUI.DLL', 0x10B7F, 0, 'RECOMP_ICALL(MEM32(eax + 0x220));'),
+            ('lists.open', 'SIMUI.DLL', 0x119BC, 1, 'RECOMP_ICALL(MEM32(eax + 0x21C));'),
+            ('lists.close', 'SIMUI.DLL', 0x11AC3, 0, 'RECOMP_ICALL(MEM32(eax + 0x220));'),
+        )
+    ] + [
+        sub('nopause.city_view.%s' % action, 'SIMSPR.DLL', r,
+            (call, '{ if (!sc3k_mod_nopause_city_view(%d)) %s }' % (holding, call)))
+        for action, r, holding, call in (
+            ('hold', 0x490A6, 1, 'RECOMP_ICALL(MEM32(edx + 0x21C));'),
+            ('release', 0x4906E, 0, 'RECOMP_ICALL(MEM32(edx + 0x220));'),
+        )
     ]
 
 

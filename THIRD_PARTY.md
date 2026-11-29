@@ -25,7 +25,7 @@ This repository contains native Apple Silicon (`arm64` macOS + `Metal.framework`
 
 ## Clean-Room & Architectural References (Not Vendored)
 
-- **`nanofives/sc3kre`** (MIT License, read-only `work/refs/sc3kre/`): Behavior reference for the GZCOM director layout, DirectDraw 16bpp `RGB565` pipeline, font metrics, disaster scan bound, no-churn behavior, and per-vehicle siren state; all runtime code here is a clean-room native implementation, with no third-party LGPL headers or Windows patch-cave code.
+- **`nanofives/sc3kre`** (MIT License, read-only `work/refs/sc3kre/`): Behavior reference for the GZCOM director layout, DirectDraw 16bpp `RGB565` pipeline, font metrics, disaster scan bound, no-churn and per-vehicle siren behavior, sprite loader tuning, highway speed, NOPAUSE, and sprite crash guards; all runtime code here is a clean-room native implementation, with no third-party LGPL headers or Windows patch-cave code.
 - **`elishacloud/dxwrapper`** (zlib License, read-only `work/refs/dxwrapper/`): DirectDraw semantic reference only (surfaces, palettes, color keys, blits).
 - **`UncleUncleRj/SC3K-ModernCamera`** (GPL-3.0, not vendored): inspiration for the control scheme only (`WASD` pan, `Q`/`E` rotate, middle-mouse drag, wheel zoom). The Modern Camera in `sc3k_input.c` and `sc3k_mods.c` is a clean-room reimplementation on the HLE input queue and post-lift hooks; no code, DLL injection, or patch data was copied.
 - **`dege-diosg/dgVoodoo2`** (closed source, not vendored): inspired only the goal of colour-accurate output, realised as a `kCGColorSpaceSRGB`-tagged `CAMetalLayer` under ColorSync. Nothing from it is used, linked, or redistributed.

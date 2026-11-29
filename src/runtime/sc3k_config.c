@@ -189,6 +189,10 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->sim_siren_fix = 0;
     cfg->sim_lv_wrap_fix = 1;
     cfg->sim_no_churn = 0;
+    cfg->spr_budget = 40.0f;
+    cfg->spr_sleep_us = 1000;
+    cfg->hwy_speed = 1.5f;
+    cfg->sim_nopause = 0;
 }
 
 void sc3k_config_apply_preset(sc3k_config_t *cfg, sc3k_preset_t preset) {
@@ -346,6 +350,15 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
         } else if (!strcasecmp(key, "sim_no_churn")) {
             i = parse_bool(v);
             if (i >= 0) cfg->sim_no_churn = i;
+        } else if (!strcasecmp(key, "spr_budget")) {
+            if (parse_float(v, 0.0f, 200.0f, &f)) cfg->spr_budget = f;
+        } else if (!strcasecmp(key, "spr_sleep_us")) {
+            if (parse_int(v, 0, 20000, &i)) cfg->spr_sleep_us = i;
+        } else if (!strcasecmp(key, "hwy_speed")) {
+            if (parse_float(v, 0.25f, 4.0f, &f)) cfg->hwy_speed = f;
+        } else if (!strcasecmp(key, "sim_nopause")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->sim_nopause = i;
         }
     } else if (sec == SEC_AUDIO) {
         if (!strcasecmp(key, "enabled") || !strcasecmp(key, "audio")) {
@@ -485,6 +498,10 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 "sim_siren_fix = %d\n"
                 "sim_lv_wrap_fix = %d\n"
                 "sim_no_churn = %d\n"
+                "spr_budget = %.1f\n"
+                "spr_sleep_us = %d\n"
+                "hwy_speed = %.2f\n"
+                "sim_nopause = %d\n"
                 "\n"
                 "[audio]\n"
                 "enabled = %d\n"
@@ -507,9 +524,10 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 cfg->camera_drag_divisor, (double)cfg->camera_drag_deadzone, cfg->camera_overscroll,
                 cfg->camera_edge_slide ? 1 : 0, cfg->camera_arrows_keep ? 1 : 0, cfg->big_city_enabled ? 1 : 0,
                 cfg->big_city_size, cfg->sim_run_while_scrolling ? 1 : 0, cfg->sim_clock_ms, cfg->sim_siren_fix ? 1 : 0,
-                cfg->sim_lv_wrap_fix ? 1 : 0, cfg->sim_no_churn ? 1 : 0, cfg->audio_enabled ? 1 : 0,
-                (double)cfg->audio_volume, cfg->potato ? 1 : 0, cfg->skip_intro ? 1 : 0, cfg->headless ? 1 : 0,
-                cfg->perf_hud ? 1 : 0, cfg->permissive ? 1 : 0, cfg->dump_frames, cfg->dump_dir) < 0;
+                cfg->sim_lv_wrap_fix ? 1 : 0, cfg->sim_no_churn ? 1 : 0, (double)cfg->spr_budget, cfg->spr_sleep_us,
+                (double)cfg->hwy_speed, cfg->sim_nopause ? 1 : 0, cfg->audio_enabled ? 1 : 0, (double)cfg->audio_volume,
+                cfg->potato ? 1 : 0, cfg->skip_intro ? 1 : 0, cfg->headless ? 1 : 0, cfg->perf_hud ? 1 : 0,
+                cfg->permissive ? 1 : 0, cfg->dump_frames, cfg->dump_dir) < 0;
     if (fflush(f) != 0) bad = 1;
     if (fsync(fileno(f)) != 0) bad = 1;
     if (fclose(f) != 0) bad = 1;
@@ -565,6 +583,10 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         {"SC3K_SIREN_FIX", SEC_MODS, "sim_siren_fix"},
         {"SC3K_LV_FIX", SEC_MODS, "sim_lv_wrap_fix"},
         {"SC3K_NO_CHURN", SEC_MODS, "sim_no_churn"},
+        {"SC3K_SPR_BUDGET", SEC_MODS, "spr_budget"},
+        {"SC3K_SPR_SLEEP_US", SEC_MODS, "spr_sleep_us"},
+        {"SC3K_HWY_SPEED", SEC_MODS, "hwy_speed"},
+        {"SC3K_NOPAUSE", SEC_MODS, "sim_nopause"},
         {"SC3K_SCALE_MODE", SEC_GRAPHICS, "scale_mode"},
         {"SC3K_RETINA_SCALE", SEC_GRAPHICS, "retina_scale"},
         {"SC3K_FPS_CAP", SEC_GRAPHICS, "fps_cap"},

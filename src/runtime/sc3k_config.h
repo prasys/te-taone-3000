@@ -66,6 +66,10 @@ typedef struct {
     int sim_siren_fix;
     int sim_lv_wrap_fix;
     int sim_no_churn;
+    float spr_budget;
+    int spr_sleep_us;
+    float hwy_speed;
+    int sim_nopause;
     char dump_frames[128];
     char dump_dir[256];
 } sc3k_config_t;

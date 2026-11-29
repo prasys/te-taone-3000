@@ -11,7 +11,7 @@ Native Apple Silicon (`arm64` macOS + **Metal** + **SDL3**) static recompilation
 
 - **Phase 0 (Complete):** Full 36-binary census, `dxwrapper` & `sc3kre` audits, and a 4-module smoke-lift. See [docs/EXPLORATION.md](docs/EXPLORATION.md).
 - **Phase 1–2 (Main Menu reached):** `31` modules lifted into a dense `0x00400000–0x00DA7000` span (`95,952` entries, `98.923%` `.text`, `0` lift errors, `291/291` `arm64` compiles, `388/388` difftest), `338/338` system imports resolved, and the game boots natively to its Main Menu at `1024x768` and in Potato Mode at `800x600`. See [docs/ANALYSIS.md](docs/ANALYSIS.md).
-- **Phase 3 (Graphics, Text, Camera, Big Cities & QoL):** dedicated triple-buffered Metal GPU thread, GPU `.fbf` HiDPI text, Modern Camera, native macOS menu bar / Settings / Spaces fullscreen, and `512–1024` Big Cities plus simulation QoL through `117` fail-closed post-lift hooks. See [Phase 3 Features & Controls](#phase-3-features--controls).
+- **Phase 3 (Graphics, Text, Camera, Big Cities & QoL):** dedicated triple-buffered Metal GPU thread, GPU `.fbf` HiDPI text, Modern Camera, native macOS menu bar / Settings / Spaces fullscreen, and `512–1024` Big Cities plus simulation QoL through `132` fail-closed post-lift hooks. See [Phase 3 Features & Controls](#phase-3-features--controls).
 
 ## Phase 3 Features & Controls
 
@@ -25,7 +25,8 @@ Native Apple Silicon (`arm64` macOS + **Metal** + **SDL3**) static recompilation
 - **Game resolution:** choose a startup size in Settings (common presets, Match display, or custom dimensions); it persists as `start_w` / `start_h` and takes effect after restarting. `SC3K_START_W` and `SC3K_START_H` set the same values.
 - **Smooth ticker:** toggle ticker smoothing live in Settings or set `SC3K_TICKER_SMOOTH=1`.
 - **Modern Camera (clean-room):** `W`/`A`/`S`/`D` pan, `Q`/`E` rotate, middle-mouse (`M3`) drag, smooth wheel / trackpad zoom. Disabled while an edit box has focus so typing stays typing; every held key, the `M3` drag, and the wheel fraction are released on focus loss, minimise, or hide.
-- **Big Cities & QoL:** `512`–`1024` maps, simulation-while-scrolling, clock rate, no-churn, disaster scan bounds, per-vehicle siren state, and land-value fixes, applied by `tools/sc3k_hooks.py` (`117` fail-closed hooks in `24` lifted shards; `run_lift.py` applies them, `--verify` refuses a partial set). Siren changes remain off until enabled in Settings because the in-game check could not be completed.
+- **Big Cities & QoL:** `512`–`1024` maps, simulation-while-scrolling, clock rate, no-churn, disaster scan bounds, per-vehicle siren state, land-value fixes, sprite loader controls, highway speed, and optional no-pause windows, applied by `tools/sc3k_hooks.py` (`132` fail-closed hooks in `26` lifted shards; `run_lift.py` applies them, `--verify` refuses a partial set). Sprite loader defaults are 40 buildings per wake and 1000 µs sleep; highway speed defaults to 1.5×; no-pause defaults off.
+- **New simulation tuning:** `[mods] spr_budget = 40` (0–200; 0 restores stock), `spr_sleep_us = 1000` (0–20000; 0 restores stock), `hwy_speed = 1.5` (0.25–4), and `sim_nopause = 0` in `sc3k_native_settings.ini`; override with `SC3K_SPR_BUDGET`, `SC3K_SPR_SLEEP_US`, `SC3K_HWY_SPEED`, and `SC3K_NOPAUSE`. The Settings panel has live controls. Query keeps its stock pause because the query window holds the city lock.
 - **App icon:** `assets/TeTaone3000.icns` (original artwork), rebuilt from a PNG with `bash tools/make_icns.sh <input.png> assets/TeTaone3000.icns`.
 
 ## Prerequisites

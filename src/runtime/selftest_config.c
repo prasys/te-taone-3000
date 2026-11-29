@@ -35,6 +35,7 @@ static void clear_env(void) {
         "SC3K_CAMERA_DRAG_DIV", "SC3K_CAMERA_DEADZONE", "SC3K_OVERSCROLL",    "SC3K_EDGE_SLIDE",
         "SC3K_ARROWS_KEEP",     "SC3K_BIG_CITY",        "SC3K_MAP_SIZE",      "SC3K_SIM_SCROLL",
         "SC3K_SIM_CLOCK_MS",    "SC3K_SIREN_FIX",       "SC3K_LV_FIX",        "SC3K_NO_CHURN",
+        "SC3K_SPR_BUDGET",      "SC3K_SPR_SLEEP_US",    "SC3K_HWY_SPEED",     "SC3K_NOPAUSE",
     };
     for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
         unsetenv(vars[i]);
@@ -71,6 +72,8 @@ static void check_defaults(void) {
     CHECK(c.big_city_enabled == 1 && c.big_city_size == 512, "default big city 512");
     CHECK(c.sim_run_while_scrolling == 1, "default sim runs while scrolling");
     CHECK(c.sim_clock_ms == 50, "default sim clock 50ms");
+    CHECK(nearf(c.spr_budget, 40.0f) && c.spr_sleep_us == 1000, "default sprite loader tuning");
+    CHECK(nearf(c.hwy_speed, 1.5f) && c.sim_nopause == 0, "default highway speed and nopause");
     CHECK(c.sim_siren_fix == 0 && c.sim_lv_wrap_fix == 1, "default siren fix off pending live verification; LV fix on");
     CHECK(c.sim_no_churn == 0, "default sim_no_churn 0");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_CUSTOM, "auto fps means default is CUSTOM");
@@ -281,6 +284,10 @@ static void check_env_camera_mods(void) {
     setenv("SC3K_SIREN_FIX", "0", 1);
     setenv("SC3K_LV_FIX", "0", 1);
     setenv("SC3K_NO_CHURN", "1", 1);
+    setenv("SC3K_SPR_BUDGET", "75", 1);
+    setenv("SC3K_SPR_SLEEP_US", "750", 1);
+    setenv("SC3K_HWY_SPEED", "2.25", 1);
+    setenv("SC3K_NOPAUSE", "1", 1);
     sc3k_config_apply_env(&c);
     CHECK(c.fullscreen == 1, "SC3K_FULLSCREEN applied");
     CHECK(nearf(c.sharpness, 0.9f), "SC3K_SHARPNESS applied");
@@ -298,6 +305,8 @@ static void check_env_camera_mods(void) {
     CHECK(c.sim_run_while_scrolling == 0, "SC3K_SIM_SCROLL applied");
     CHECK(c.sim_clock_ms == 33, "SC3K_SIM_CLOCK_MS applied");
     CHECK(c.sim_siren_fix == 0 && c.sim_lv_wrap_fix == 0 && c.sim_no_churn == 1, "sim fixes applied");
+    CHECK(nearf(c.spr_budget, 75.0f) && c.spr_sleep_us == 750, "sprite loader environment tuning");
+    CHECK(nearf(c.hwy_speed, 2.25f) && c.sim_nopause == 1, "highway/nopause environment settings");
 
     clear_env();
     sc3k_config_defaults(&c);
@@ -427,6 +436,10 @@ static void check_ini_roundtrip(void) {
     c.sim_siren_fix = 0;
     c.sim_lv_wrap_fix = 0;
     c.sim_no_churn = 1;
+    c.spr_budget = 55.0f;
+    c.spr_sleep_us = 600;
+    c.hwy_speed = 2.0f;
+    c.sim_nopause = 1;
     snprintf(c.dump_frames, sizeof c.dump_frames, "1,4-6");
     snprintf(c.dump_dir, sizeof c.dump_dir, "/tmp/sc3k-dump");
     CHECK(sc3k_config_save(&c, dir) == 0, "save ini succeeds");
@@ -459,6 +472,8 @@ static void check_ini_roundtrip(void) {
     CHECK(loaded.sim_run_while_scrolling == 0, "round-trip sim scroll");
     CHECK(loaded.sim_clock_ms == 33, "round-trip sim clock");
     CHECK(loaded.sim_siren_fix == 0 && loaded.sim_lv_wrap_fix == 0 && loaded.sim_no_churn == 1, "round-trip sim fixes");
+    CHECK(nearf(loaded.spr_budget, 55.0f) && loaded.spr_sleep_us == 600, "round-trip sprite loader tuning");
+    CHECK(nearf(loaded.hwy_speed, 2.0f) && loaded.sim_nopause == 1, "round-trip highway/nopause");
     CHECK(sc3k_config_detect_preset(&loaded) == SC3K_PRESET_CUSTOM, "saved custom window detects CUSTOM");
 
     sc3k_config_t stale;

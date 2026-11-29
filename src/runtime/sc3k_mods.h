@@ -53,6 +53,12 @@ void sc3k_mod_siren_started(uint32_t actor_va);
 void sc3k_mod_ticker_paint(uint32_t ticker_va);
 uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count);
 int sc3k_mod_no_churn_enabled(void);
+float sc3k_mod_spr_budget(void);
+uint32_t sc3k_mod_spr_sleep_us(void);
+float sc3k_mod_hwy_speed(float original);
+int sc3k_mod_nopause(void);
+int sc3k_mod_nopause_window(int opening);
+int sc3k_mod_nopause_city_view(int holding);
 
 /* GPU HiDPI .fbf glyph capture (GZServiceD+0x6E54) */
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);

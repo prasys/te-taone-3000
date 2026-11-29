@@ -1,0 +1,3 @@
+# SHA-256 of GOG offline installers known to contain SC3U.exe 2.0.949(a); an unknown hash only warns,
+# because the extracted SC3U.exe hash is the authoritative check.
+3114106862113c1a0a9fb642e9c0c44507ec509b383b596546be4f2e99e127d0  setup_simcity_3000_unlimited_2.0.949(a)_ddrawfix_(77026).exe

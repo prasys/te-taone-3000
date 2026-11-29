@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #define GZGRAPHIC_BASE 0x00670000u
 #define GZWIND_BASE 0x006E0000u
@@ -598,6 +599,57 @@ uint32_t sc3k_mod_sim_clock_ms(void) {
     const int ms = cfg()->sim_clock_ms;
     if (ms <= 0) return 1000u;
     return ms < 50 ? 50u : (uint32_t)ms;
+}
+
+float sc3k_mod_spr_budget(void) {
+    const float value = cfg()->spr_budget;
+    if (value == 0.0f) return 5.0f;
+    return value >= 0.0f && value <= 200.0f ? value : 40.0f;
+}
+
+uint32_t sc3k_mod_spr_sleep_us(void) {
+    const int value = cfg()->spr_sleep_us;
+    if (value == 0) return 20000u;
+    return value >= 0 && value <= 20000 ? (uint32_t)value : 1000u;
+}
+
+float sc3k_mod_hwy_speed(float original) {
+    float factor = cfg()->hwy_speed;
+    if (factor < 0.25f || factor > 4.0f) factor = 1.5f;
+    return original * factor;
+}
+
+static atomic_uint g_nopause_windows;
+static atomic_uint g_nopause_city_holds;
+
+int sc3k_mod_nopause(void) {
+    return cfg()->sim_nopause != 0;
+}
+
+int sc3k_mod_nopause_window(int opening) {
+    if (opening) {
+        if (!sc3k_mod_nopause()) return 0;
+        atomic_fetch_add_explicit(&g_nopause_windows, 1u, memory_order_relaxed);
+        return 1;
+    }
+    unsigned count = atomic_load_explicit(&g_nopause_windows, memory_order_relaxed);
+    while (count && !atomic_compare_exchange_weak_explicit(&g_nopause_windows, &count, count - 1u, memory_order_relaxed,
+                                                           memory_order_relaxed)) {
+    }
+    return count != 0;
+}
+
+int sc3k_mod_nopause_city_view(int holding) {
+    if (holding) {
+        if (!sc3k_mod_nopause() || !atomic_load_explicit(&g_nopause_windows, memory_order_relaxed)) return 0;
+        atomic_fetch_add_explicit(&g_nopause_city_holds, 1u, memory_order_relaxed);
+        return 1;
+    }
+    unsigned count = atomic_load_explicit(&g_nopause_city_holds, memory_order_relaxed);
+    while (count && !atomic_compare_exchange_weak_explicit(&g_nopause_city_holds, &count, count - 1u,
+                                                           memory_order_relaxed, memory_order_relaxed)) {
+    }
+    return count != 0;
 }
 
 /* Stock rolls rand(100) < 80 -> no siren. The fix rolls here instead and answers 0 (siren) or 100 (none): 20%

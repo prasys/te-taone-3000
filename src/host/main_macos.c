@@ -61,11 +61,21 @@ static int exe_dir(char *out, size_t n) {
     return 1;
 }
 
+/* tools/package_app.sh puts the game data inside the bundle, so a Finder launch needs no environment. */
+static int bundled_game_dir(char *out, size_t n) {
+    char dir[PATH_MAX], exe[PATH_MAX];
+    if (!exe_dir(dir, sizeof dir)) return 0;
+    snprintf(out, n, "%s/../Resources/game", dir);
+    snprintf(exe, sizeof exe, "%s/Apps/SC3U.exe", out);
+    return access(exe, R_OK) == 0;
+}
+
 /* Precedence: defaults < SC3K_GAME_DIR / SC3K_USER_DIR < command line. */
 void sc3k_host_set_dirs(const char *game_dir, const char *user_dir) {
     const char *g = game_dir ? game_dir : getenv("SC3K_GAME_DIR");
     const char *u = user_dir ? user_dir : getenv("SC3K_USER_DIR");
-    char def_user[PATH_MAX];
+    char def_game[PATH_MAX], def_user[PATH_MAX];
+    if ((!g || !*g) && bundled_game_dir(def_game, sizeof def_game)) g = def_game;
     if (!u || !*u) {
         const char *home = getenv("HOME");
         struct stat st;
