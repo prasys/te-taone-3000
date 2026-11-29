@@ -205,6 +205,10 @@ Use Restore Defaults in Settings. Or quit the game and delete `~/Library/Applica
 
 There's more about the packer in [`packaging/README.md`](packaging/README.md).
 
+## How this was made
+
+I used AI tools to build this: OpenAI's Codex, Anthropic's Claude and Google's Antigravity. They did most of the heavy lifting on the decompilation and reverse-engineering work and on the individual coding tasks. My job was orchestrating them: deciding what to build, splitting the work up, reviewing what came back and making sure they kept to the project's constraints. That means no game files or translated game code in the repository, native Metal only, every game patch checked against the original bytes, and tests passing before anything is merged.
+
 ## Thank you, nanofives
 
 A big thank you to [nanofives](https://github.com/nanofives) for [sc3kre](https://github.com/nanofives/sc3kre), their reverse-engineering work and mods for SimCity 3000 Unlimited. Their notes, verified addresses and fixes gave this port its head start. Big Cities, the simulation fixes, the sprite loader and crash guards, Sandbox and Gentle, the pause and speed keys and autosave all build on what they worked out. sc3kre is MIT licensed, and the parts we adapted keep its notice.
@@ -220,3 +224,5 @@ It's built on [pcrecomp](https://github.com/sp00nznet/pcrecomp), [SDL3](https://
 SimCity 3000 is a trademark of Electronic Arts. No EA or Maxis assets are in this repository.
 
 If you'd like to work on the code, start with [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+
+<p align="center">Made with ❤️ in Aotearoa New Zealand</p>
