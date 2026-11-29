@@ -10,6 +10,7 @@
 #include "win32hle.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,12 +30,13 @@ typedef struct {
     int32_t c[4];    /* the part still visible: left, top, right, bottom */
     uint16_t sx, sy; /* the cell's origin in the font sheet */
     uint32_t font_id, fg, batch;
-    uint8_t aa, key, ch;
+    uint32_t sum; /* hash of the surface pixels under c once they landed; 0 until then */
+    uint8_t aa, key, ch, recheck;
 } grec_t;
 
 typedef struct {
     uint32_t surf, used;
-    int n, cap;
+    int n, cap, unsummed;
     grec_t *r;
 } gsurf_t;
 
@@ -48,6 +50,19 @@ static uint32_t g_primary_surf;
 static sc3k_gpu_glyph_t g_out[SC3K_MAX_GPU_GLYPHS];
 static pthread_mutex_t g_glyph_mx = PTHREAD_MUTEX_INITIALIZER;
 
+/* SC3K_GLYPH_TRACE=1 (or a line cap): which surfaces gain records and which blits copy them (capped, stderr). */
+static int trace_on(void) {
+    static long left = -1;
+    if (left < 0) {
+        const char *e = getenv("SC3K_GLYPH_TRACE");
+        const long cap = e ? strtol(e, NULL, 10) : 0;
+        left = e ? (cap > 1 ? cap : 4000) : 0;
+    }
+    if (left <= 0) return 0;
+    left--;
+    return 1;
+}
+
 static gsurf_t *surf_rec(uint32_t surf, int make) {
     int lru = -1;
     for (int i = 0; i < MAX_SURFS; i++)
@@ -60,12 +75,13 @@ static gsurf_t *surf_rec(uint32_t surf, int make) {
         }
         if (lru < 0 || g_surfs[i].used < g_surfs[lru].used) lru = i;
     }
-    g_surfs[lru].surf = surf, g_surfs[lru].n = 0, g_surfs[lru].used = ++g_tick;
+    g_surfs[lru].surf = surf, g_surfs[lru].n = 0, g_surfs[lru].unsummed = 0, g_surfs[lru].used = ++g_tick;
     return &g_surfs[lru];
 }
 
 static grec_t *push_rec(gsurf_t *s) {
-    if (s->n >= s->cap) {
+    if (s->n < 0 || s->n > s->cap) return NULL;
+    if (s->n == s->cap) {
         if (s->cap >= MAX_RECS && s->r) {
             const int k = s->n / 2;
             memmove(s->r, s->r + k, (size_t)(s->n - k) * sizeof *s->r);
@@ -91,6 +107,64 @@ static int rect_empty(const int32_t *r) {
     return r[2] <= r[0] || r[3] <= r[1];
 }
 
+/* FNV-1a over the pixels under r; never 0, so 0 can mean "not taken yet". Unreadable or odd formats hash to 1. */
+static uint32_t pixel_sum(uint32_t surf, const int32_t *r) {
+    uint8_t *px;
+    int w, h, pitch, bpp;
+    if (!hle_dd_surface_pixels(surf, &px, &w, &h, &pitch, &bpp) || !px || bpp % 8 || bpp < 8 || bpp > 32) return 1u;
+    const int32_t l = imax(r[0], 0), t = imax(r[1], 0), rr = imin(r[2], w), b = imin(r[3], h);
+    uint32_t hsh = 2166136261u;
+    for (int32_t y = t; y < b; y++) {
+        const uint8_t *p = px + (size_t)y * (size_t)pitch + (size_t)l * (size_t)(bpp / 8);
+        for (size_t i = 0, n = (size_t)(rr > l ? rr - l : 0) * (size_t)(bpp / 8); i < n; i++)
+            hsh = (hsh ^ p[i]) * 16777619u;
+    }
+    return hsh ? hsh : 1u;
+}
+
+/* Records are hashed only after their pixels are written: a draw or copy marks the surface, and the next hook call
+ * (the guest has finished that write by then) takes the sums. */
+static void take_sums(void) {
+    for (int i = 0; i < MAX_SURFS; i++) {
+        gsurf_t *s = &g_surfs[i];
+        if (!s->surf || !s->unsummed) continue;
+        int k = 0;
+        for (int j = 0; j < s->n; j++) {
+            grec_t *g = &s->r[j];
+            if (!g->sum)
+                g->sum = pixel_sum(s->surf, g->c);
+            else if (g->recheck && pixel_sum(s->surf, g->c) != g->sum)
+                continue;
+            g->recheck = 0;
+            s->r[k++] = *g;
+        }
+        s->n = k;
+        s->unsummed = 0;
+    }
+}
+
+/* SC3U also rewrites surfaces the tracker never sees (Lock + CPU renderer, a surface re-created at a freed VA), so a
+ * record whose pixels changed is stale: dropping it only falls back to the game's own bitmap text. */
+static void drop_stale(gsurf_t *s, const int32_t *rc) {
+    int k = 0;
+    for (int i = 0; i < s->n; i++) {
+        const grec_t *g = &s->r[i];
+        const int hit = rc[0] < g->c[2] && rc[2] > g->c[0] && rc[1] < g->c[3] && rc[3] > g->c[1];
+        if (hit && g->sum && pixel_sum(s->surf, g->c) != g->sum) continue;
+        s->r[k++] = *g;
+    }
+    s->n = k;
+}
+
+/* A keyed copy leaves key pixels alone, so records under it may survive, be partly painted over, or not: decide
+ * from their pixels once the copy has landed. */
+static void recheck_under(gsurf_t *s, const int32_t *rc) {
+    for (int i = 0; i < s->n; i++) {
+        grec_t *g = &s->r[i];
+        if (rc[0] < g->c[2] && rc[2] > g->c[0] && rc[1] < g->c[3] && rc[3] > g->c[1]) g->recheck = 1, s->unsummed = 1;
+    }
+}
+
 /* An opaque cover over rc: records it hides fully go, a side it covers is trimmed off the visible part. */
 static void cover(gsurf_t *s, const int32_t *rc) {
     int k = 0;
@@ -112,6 +186,7 @@ static void cover(gsurf_t *s, const int32_t *rc) {
                 c[3] = rc[1];
         }
         if (rect_empty(c)) continue;
+        if (hit && g->sum) g->sum = pixel_sum(s->surf, c);
         s->r[k++] = *g;
     }
     s->n = k;
@@ -188,6 +263,17 @@ static void push_primary_locked(void) {
     sc3k_ddraw_bridge_set_glyphs(g_out, fill_primary_out_locked());
 }
 
+/* The same text keyed onto the same place every frame must not stack up copies of itself. */
+static int has_rec(const gsurf_t *s, const grec_t *g) {
+    for (int i = 0; i < s->n; i++) {
+        const grec_t *h = &s->r[i];
+        if (h->x0 == g->x0 && h->y0 == g->y0 && h->sx == g->sx && h->sy == g->sy && h->font_id == g->font_id &&
+            !memcmp(h->c, g->c, sizeof h->c))
+            return 1;
+    }
+    return 0;
+}
+
 static void copy_recs(gsurf_t *ds, const gsurf_t *ss, const int32_t *src, int32_t ox, int32_t oy, const int32_t *dst) {
     const int n = ss->n;
     grec_t *tmp = n ? (grec_t *)malloc((size_t)n * sizeof *tmp) : NULL;
@@ -200,9 +286,10 @@ static void copy_recs(gsurf_t *ds, const gsurf_t *ss, const int32_t *src, int32_
         g.c[1] = imax(imax(g.c[1], src[1]) + oy, dst[1]);
         g.c[2] = imin(imin(g.c[2], src[2]) + ox, dst[2]);
         g.c[3] = imin(imin(g.c[3], src[3]) + oy, dst[3]);
-        if (rect_empty(g.c)) continue;
+        if (rect_empty(g.c) || has_rec(ds, &g)) continue;
+        g.sum = 0, g.recheck = 0;
         grec_t *r = push_rec(ds);
-        if (r) *r = g;
+        if (r) *r = g, ds->unsummed = 1;
     }
     free(tmp);
 }
@@ -247,29 +334,34 @@ static void glyph_blt_locked(uint32_t dst, int dl, int dt, int dr, int db, uint3
                              int keyed, const uint32_t *key, int is_fill) {
     const int32_t drc[4] = {dl, dt, dr, db}, src_rc[4] = {sl, st, sr, sb};
     gsurf_t *ds = surf_rec(dst, 0);
-    const gsurf_t *ss = src ? surf_rec(src, 0) : NULL;
+    gsurf_t *ss = src ? surf_rec(src, 0) : NULL;
     const int one_to_one = !is_fill && dr - dl == sr - sl && db - dt == sb - st;
+    if (one_to_one && ss && ss->n) drop_stale(ss, src_rc);
     if (!ds && !(one_to_one && ss && ss->n)) return;
     if (!ds) ds = surf_rec(dst, 1);
     if (ss == ds && one_to_one) {
-        gsurf_t moved = {0, 0, 0, 0, NULL};
+        gsurf_t moved = {0, 0, 0, 0, 0, NULL};
         copy_recs(&moved, ss, src_rc, dl - sl, dt - st, drc);
         if (!keyed)
             cover(ds, drc);
         else
-            cover_keyed(ds, src, key, drc, dl - sl, dt - st);
+            cover_keyed(ds, src, key, drc, dl - sl, dt - st), recheck_under(ds, drc);
         for (int i = 0; i < moved.n; i++) {
             grec_t *r = push_rec(ds);
-            if (r) *r = moved.r[i];
+            if (r) *r = moved.r[i], ds->unsummed = 1;
         }
         free(moved.r);
     } else {
         if (is_fill || !keyed)
             cover(ds, drc);
-        else if (one_to_one)
-            cover_keyed(ds, src, key, drc, dl - sl, dt - st);
+        else
+            recheck_under(ds, drc);
+        if (keyed && !is_fill && one_to_one) cover_keyed(ds, src, key, drc, dl - sl, dt - st);
         if (one_to_one && ss && ss->n) copy_recs(ds, ss, src_rc, dl - sl, dt - st, drc);
     }
+    if (ss && ss->n && trace_on())
+        fprintf(stderr, "[glyph] blt %08X(%d,%d,%d,%d) -> %08X(%d,%d,%d,%d) keyed=%d 1:1=%d src_recs=%d dst_recs=%d\n",
+                src, sl, st, sr, sb, dst, dl, dt, dr, db, keyed, one_to_one, ss->n, ds->n);
 }
 
 static void glyph_blt(uint32_t dst, int dl, int dt, int dr, int db, uint32_t src, int sl, int st, int sr, int sb,
@@ -278,6 +370,7 @@ static void glyph_blt(uint32_t dst, int dl, int dt, int dr, int db, uint32_t src
     const uint32_t primary = hle_dd_primary_surface_va();
     pthread_mutex_lock(&g_glyph_mx);
     g_primary_surf = primary;
+    take_sums();
     glyph_blt_locked(dst, dl, dt, dr, db, src, sl, st, sr, sb, keyed, key, is_fill);
     if (dst == primary) push_primary_locked();
     pthread_mutex_unlock(&g_glyph_mx);
@@ -339,9 +432,15 @@ static void record_draw_locked(uint32_t font_va, uint32_t raster_va, int32_t x, 
                   font_va,
                   text_rgba(font_va),
                   g_batch,
+                  0,
                   f->aa,
                   f->key,
-                  (uint8_t)ch};
+                  (uint8_t)ch,
+                  0};
+    s->unsummed = 1;
+    if (trace_on())
+        fprintf(stderr, "[glyph] draw '%c' on %08X (%dx%d) at %d,%d recs=%d\n",
+                (int)(ch & 0x7Fu) >= 32 ? (int)(ch & 0x7Fu) : '?', surf, sw, sh, x, y, s->n);
     if (surf == g_primary_surf) push_primary_locked();
 }
 
@@ -351,6 +450,7 @@ void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, in
     const uint32_t primary = hle_dd_primary_surface_va();
     pthread_mutex_lock(&g_glyph_mx);
     g_primary_surf = primary;
+    take_sums();
     record_draw_locked(font_va, raster_va, x, y, ch);
     pthread_mutex_unlock(&g_glyph_mx);
 }

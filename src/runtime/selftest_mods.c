@@ -795,6 +795,66 @@ static void test_glyph_keyed_scroll(uint32_t dd, uint32_t font, uint32_t prim, u
     fill16(back, 0, 0, 640, 480, 0u);
 }
 
+/* The Query-tool bug: text drawn on a scratch surface that the CPU renderer later rewrites through Lock/Unlock, then
+ * blitted keyed across the map in tiles. The stale records must not follow those copies onto the primary. */
+static void test_glyph_scratch_rewrite(uint32_t dd, uint32_t font, uint32_t prim) {
+    const uint32_t scratch = dd_surface(dd, 128, 64, 16, 0x40u), desc = galloc(124);
+    fill16(scratch, 0, 0, 128, 64, 0x1111u);
+    fill16(prim, 0, 0, 640, 480, 0u);
+    const uint32_t raster = raster_of(scratch);
+    for (int i = 0; i < 5; i++)
+        sc3k_glyphs_record_draw(font, raster, 20 + i * 8, 20, 'A');
+    method(prim, 7, 5, 0u, 0u, scratch, grect(0, 0, 128, 64), 1u);
+    CHECK(g_nglyphs == 5, "fresh text on the scratch reaches the primary (%d)", g_nglyphs);
+
+    MEM32(desc) = 124;
+    CHECK(method(scratch, 25, 5, 0u, desc, 1u, 0u) == 0, "Lock scratch");
+    const uint32_t bits = MEM32(desc + 36), pitch = MEM32(desc + 16);
+    for (uint32_t y = 0; y < 64; y++)
+        for (uint32_t x = 0; x < 128; x++)
+            MEM16(bits + y * pitch + x * 2u) = (uint16_t)(0x2000u + x + y);
+    method(scratch, 32, 2, 0u);
+    for (int ty = 0; ty < 4; ty++)
+        for (int tx = 0; tx < 5; tx++)
+            method(prim, 7, 5, (uint32_t)(tx * 128), (uint32_t)(ty * 64), scratch, grect(0, 0, 128, 64), 1u);
+    CHECK(g_nglyphs == 0, "tiles of the rewritten scratch carry no stale text (%d glyphs)", g_nglyphs);
+    sc3k_glyphs_record_draw(font, raster, 20, 20, 'B');
+    method(prim, 7, 5, 0u, 0u, scratch, grect(0, 0, 128, 64), 1u);
+    CHECK(g_nglyphs == 1 && glyph_at(20, 20), "text drawn again afterwards is tracked again");
+    fill16(prim, 0, 0, 640, 480, 0u);
+}
+
+/* Zone/budget menus: text on a popup surface that is released and re-created (often at the same VA) as a map
+ * scratch, filled by the CPU renderer and blitted colour-keyed tile by tile. */
+static void test_glyph_popup_reused(uint32_t dd, uint32_t font, uint32_t prim) {
+    uint32_t menu = dd_surface(dd, 256, 128, 16, 0x40u);
+    fill16(menu, 0, 0, 256, 128, 0x3333u);
+    for (int line = 0; line < 3; line++)
+        for (int i = 0; i < 6; i++)
+            sc3k_glyphs_record_draw(font, raster_of(menu), 10 + i * 8, 10 + line * 16, 'A');
+    fill16(prim, 0, 0, 640, 480, 0u);
+    method(prim, 7, 5, 0u, 0u, menu, grect(0, 0, 256, 128), 0u);
+    CHECK(g_nglyphs == 18, "menu text shows (%d)", g_nglyphs);
+    const uint32_t old = menu;
+    method(menu, 2, 1);
+    menu = dd_surface(dd, 256, 128, 16, 0x40u);
+    const uint32_t ck = galloc(8), desc = galloc(124);
+    MEM32(ck) = 0xF81Fu, MEM32(ck + 4) = 0xF81Fu;
+    method(menu, 29, 2, 8u, ck);
+    MEM32(desc) = 124;
+    method(menu, 25, 5, 0u, desc, 1u, 0u);
+    for (uint32_t y = 0; y < 128; y++)
+        for (uint32_t x = 0; x < 256; x++)
+            MEM16(MEM32(desc + 36) + y * MEM32(desc + 16) + x * 2u) = (uint16_t)((x + y) & 1u ? 0xF81Fu : 0x0400u + x);
+    method(menu, 32, 2, 0u);
+    for (int ty = 0; ty < 3; ty++)
+        for (int tx = 0; tx < 2; tx++)
+            method(prim, 7, 5, (uint32_t)(tx * 256), (uint32_t)(ty * 128), menu, grect(0, 0, 256, 128), 1u);
+    CHECK(g_nglyphs == 0, "re-created popup (same VA: %d) tiled over the map carries no menu text (%d glyphs)",
+          menu == old, g_nglyphs);
+    fill16(prim, 0, 0, 640, 480, 0u);
+}
+
 static void test_glyphs(void) {
     section("GPU glyphs: DrawGlyph records follow Blts to the primary");
     const uint32_t view = galloc(0x28);
@@ -863,6 +923,8 @@ static void test_glyphs(void) {
     CHECK(g_nglyphs == 0, "an opaque fill drops what it covers (%d left)", g_nglyphs);
     test_glyph_live_refresh(font, prim);
     test_glyph_keyed_scroll(dd, font, prim, back);
+    test_glyph_scratch_rewrite(dd, font, prim);
+    test_glyph_popup_reused(dd, font, prim);
 }
 
 /* ---- Modern Camera input ---- */

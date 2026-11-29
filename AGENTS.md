@@ -53,7 +53,7 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
   - `SC3K_RETINA_SCALE=1|2|auto`, `SC3K_HUD_SCALE=auto|1.0..3.0`
   - `SC3K_POTATO=1` / `SC3K_PRESET=potato|balanced|quality`
 - **Game keys & Autosave:** `SC3K_SPEED_KEYS=0|1` (`P` pause, `1`-`4` speed via the game's own messages), `SC3K_AUTOSAVE_MINUTES=0..1440` (default `10`, `0` off), `SC3K_AUTOSAVE_SLOTS=1..9` (default `3`); `sc3k_autosave.c` runs the game's Save command only from the pump hook on the game thread.
-- **Diagnostics:** `SC3K_DUMP_FRAMES=<list>`, `SC3K_DUMP_DIR=<dir>`, `SC3K_PERF=1`
+- **Diagnostics:** `SC3K_DUMP_FRAMES=<list>`, `SC3K_DUMP_DIR=<dir>`, `SC3K_PERF=1`, `SC3K_GLYPH_TRACE=1|<lines>` (glyph records drawn and the blits that copy them)
 
 ## macOS `arm64`, `win32hle` & Multi-DLL Pitfalls
 
