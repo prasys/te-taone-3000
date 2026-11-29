@@ -46,6 +46,8 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
 - **Paths & Bring-Up:** `SC3K_GAME_DIR`, `SC3K_USER_DIR`, `SC3K_PERMISSIVE=1`, `SC3K_TRACE_EH=1`, `SC3K_DDTRACE=1`
 - **Frame Pacing, Scaling & Potato Mode:**
   - `SC3K_FPS_CAP=auto|display|45|60|...` (`auto` = largest divisor of the display refresh `<= 60`, e.g. `50` on `100 Hz`; keep `45`–`60` Hz because SC3U has no built-in limiter and moves the camera `32 px/frame`)
+  - `SC3K_START_W` / `SC3K_START_H` (startup game resolution; the Settings panel offers presets, match display, and custom dimensions; restart required)
+  - `SC3K_TICKER_SMOOTH=0|1` (smooth ticker updates, live-toggleable in Settings)
   - `SC3K_SCALE_MODE=nearest|linear|metalfx` (default `nearest` / integer aspect-fit)
   - `SC3K_RETINA_SCALE=1|2|auto`, `SC3K_HUD_SCALE=auto|1.0..3.0`
   - `SC3K_POTATO=1` / `SC3K_PRESET=potato|balanced|quality`

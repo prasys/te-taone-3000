@@ -22,6 +22,8 @@ Native Apple Silicon (`arm64` macOS + **Metal** + **SDL3**) static recompilation
 - **Text:** the game's `.fbf` glyphs are re-rendered by an instanced Metal glyph pass at drawable resolution (`--no-gpu-glyphs` to disable); the layer is tagged `kCGColorSpaceSRGB` so ColorSync maps output to the display.
 - **Fullscreen:** native Spaces fullscreen with `Cmd+Return`, `Alt+Return`, or `F11` (no display mode switch).
 - **Settings:** native macOS menu bar and a `Cmd+,` Settings panel; changes apply live and persist to `sc3k_native_settings.ini` in the user dir.
+- **Game resolution:** choose a startup size in Settings (common presets, Match display, or custom dimensions); it persists as `start_w` / `start_h` and takes effect after restarting. `SC3K_START_W` and `SC3K_START_H` set the same values.
+- **Smooth ticker:** toggle ticker smoothing live in Settings or set `SC3K_TICKER_SMOOTH=1`.
 - **Modern Camera (clean-room):** `W`/`A`/`S`/`D` pan, `Q`/`E` rotate, middle-mouse (`M3`) drag, smooth wheel / trackpad zoom. Disabled while an edit box has focus so typing stays typing; every held key, the `M3` drag, and the wheel fraction are released on focus loss, minimise, or hide.
 - **Big Cities & QoL:** `512`–`1024` maps, simulation-while-scrolling, clock rate, siren and land-value fixes, applied by `tools/sc3k_hooks.py` (`98` fail-closed hooks in `17` lifted shards; `run_lift.py` applies them, `--verify` refuses a partial set).
 - **App icon:** `assets/TeTaone3000.icns` (original artwork), rebuilt from a PNG with `bash tools/make_icns.sh <input.png> assets/TeTaone3000.icns`.

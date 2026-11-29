@@ -42,6 +42,13 @@ constexpr Choice kFpsChoices[] = {{"Auto (match display)", SC3K_FPS_AUTO},
                                   {"240", 240}};
 constexpr Choice kMapChoices[] = {{"256 (stock)", 256}, {"512", 512}, {"640", 640},
                                   {"768", 768},         {"896", 896}, {"1024", 1024}};
+constexpr Choice kResolutionChoices[] = {
+    {"800 × 600", 0},    {"1024 × 768", 1},   {"1280 × 720", 2},  {"1280 × 800", 3},  {"1280 × 1024", 4},
+    {"1366 × 768", 5},   {"1440 × 900", 6},   {"1600 × 900", 7},  {"1680 × 1050", 8}, {"1920 × 1080", 9},
+    {"1920 × 1200", 10}, {"2560 × 1440", 11}, {"2560 × 1600", 12}};
+constexpr int kResolutionSizes[][2] = {{800, 600},   {1024, 768},  {1280, 720}, {1280, 800},  {1280, 1024},
+                                       {1366, 768},  {1440, 900},  {1600, 900}, {1680, 1050}, {1920, 1080},
+                                       {1920, 1200}, {2560, 1440}, {2560, 1600}};
 
 NSString *ns(const char *s) {
     return [NSString stringWithUTF8String:s];
@@ -54,12 +61,13 @@ NSString *ns(const char *s) {
 
 @implementation SC3KUI {
     NSPanel *_panel;
-    NSPopUpButton *_preset, *_scale, *_retina, *_fps, *_mapSize;
+    NSPopUpButton *_preset, *_scale, *_retina, *_fps, *_mapSize, *_resolution;
+    NSTextField *_customWidth, *_customHeight;
     NSSlider *_sharpness, *_volume, *_scrollSpeed, *_dragDivisor, *_deadzone, *_overscroll, *_clock;
     NSTextField *_sharpnessLbl, *_volumeLbl, *_scrollSpeedLbl, *_dragDivisorLbl, *_deadzoneLbl, *_overscrollLbl,
         *_clockLbl;
     NSButton *_fullscreen, *_gpuGlyphs, *_gpuThread, *_perfHud, *_audio, *_modernCamera, *_edgeSlide, *_arrowsKeep,
-        *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn;
+        *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth;
 }
 
 - (NSPopUpButton *)popup:(const Choice *)choices count:(size_t)n action:(SEL)action {
@@ -140,6 +148,21 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     _fps = [self popup:kFpsChoices count:std::size(kFpsChoices) action:@selector(changed:)];
     _fps.toolTip = @"Display refresh can increase camera speed: SC3U moves 32 pixels per frame.";
     _mapSize = [self popup:kMapChoices count:std::size(kMapChoices) action:@selector(changed:)];
+    _resolution = [self popup:kResolutionChoices
+                        count:std::size(kResolutionChoices)
+                       action:@selector(resolutionChosen:)];
+    [_resolution addItemWithTitle:@"Match display"];
+    _resolution.lastItem.tag = -1;
+    [_resolution addItemWithTitle:@"Custom"];
+    _resolution.lastItem.tag = -2;
+    _customWidth = [NSTextField textFieldWithString:@"1024"];
+    _customHeight = [NSTextField textFieldWithString:@"768"];
+    _customWidth.placeholderString = @"W";
+    _customHeight.placeholderString = @"H";
+    _customWidth.target = self;
+    _customWidth.action = @selector(changed:);
+    _customHeight.target = self;
+    _customHeight.action = @selector(changed:);
     _sharpness = [self slider:0 max:1 label:&_sharpnessLbl];
     _volume = [self slider:0 max:1 label:&_volumeLbl];
     _scrollSpeed = [self slider:4 max:128 label:&_scrollSpeedLbl];
@@ -162,6 +185,7 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     _sirenFix = [self check:"Siren threshold fix"];
     _lvWrapFix = [self check:"Land value wrap fix"];
     _noChurn = [self check:"No building churn"];
+    _tickerSmooth = [self check:"Smooth ticker"];
 
     NSView *display = [self grid:@[
         @[ label("Preset:"), _preset ],
@@ -169,6 +193,10 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
         @[ label("Sharpness:"), [self row:_sharpness label:_sharpnessLbl] ],
         @[ label("Retina:"), _retina ],
         @[ label("Frame cap (fps):"), _fps ],
+        @[ label("Game resolution:"), _resolution ],
+        @[ label("Custom W × H:"), [NSStackView stackViewWithViews:@[ _customWidth, label("×"), _customHeight ]] ],
+        @[ NSGridCell.emptyContentView, note("Resolution applies after restart.") ],
+        @[ NSGridCell.emptyContentView, _tickerSmooth ],
         @[ NSGridCell.emptyContentView, _fullscreen ],
         @[ NSGridCell.emptyContentView, _gpuGlyphs ],
         @[ NSGridCell.emptyContentView, _gpuThread ],
@@ -271,6 +299,12 @@ static int is_on(NSButton *b) {
     select_tag(_scale, c->scale_mode);
     select_tag(_retina, c->retina_scale);
     select_tag(_fps, c->fps_cap);
+    int tag = -2;
+    for (size_t i = 0; i < std::size(kResolutionSizes); ++i)
+        if (kResolutionSizes[i][0] == c->start_w && kResolutionSizes[i][1] == c->start_h) tag = (int)i;
+    select_tag(_resolution, tag);
+    _customWidth.integerValue = c->start_w;
+    _customHeight.integerValue = c->start_h;
     select_tag(_mapSize, sc3k_config_snap_map_size(c->big_city_size));
     _sharpness.doubleValue = c->sharpness;
     _volume.doubleValue = c->audio_volume;
@@ -280,6 +314,7 @@ static int is_on(NSButton *b) {
     _overscroll.doubleValue = c->camera_overscroll;
     _clock.doubleValue = c->sim_clock_ms;
     set_check(_fullscreen, sc3k_host_is_fullscreen());
+    set_check(_tickerSmooth, c->ticker_smooth);
     set_check(_gpuGlyphs, c->gpu_glyphs);
     set_check(_gpuThread, c->gpu_thread);
     set_check(_perfHud, c->perf_hud);
@@ -305,6 +340,7 @@ static int is_on(NSButton *b) {
     c->scale_mode = (sc3k_scale_mode_t)_scale.selectedTag;
     c->retina_scale = (sc3k_retina_scale_t)_retina.selectedTag;
     c->fps_cap = (int)_fps.selectedTag;
+    c->ticker_smooth = is_on(_tickerSmooth);
     c->big_city_size = sc3k_config_snap_map_size((int)_mapSize.selectedTag);
     c->sharpness = (float)_sharpness.doubleValue;
     c->audio_volume = (float)_volume.doubleValue;
@@ -336,8 +372,30 @@ static int is_on(NSButton *b) {
 }
 
 - (void)changed:(id)sender {
-    (void)sender;
+    if (sender == _customWidth || sender == _customHeight) {
+        int w = (int)_customWidth.integerValue, h = (int)_customHeight.integerValue;
+        if (w < 320 || w > 8192 || h < 240 || h > 8192) return;
+        sc3k_config_global()->start_w = w;
+        sc3k_config_global()->start_h = h;
+        select_tag(_resolution, -2);
+    }
     [self readIntoConfig];
+    [self commit];
+}
+
+- (void)resolutionChosen:(NSPopUpButton *)sender {
+    int tag = (int)sender.selectedTag;
+    sc3k_config_t *c = sc3k_config_global();
+    if (tag >= 0 && tag < (int)std::size(kResolutionSizes)) {
+        c->start_w = kResolutionSizes[tag][0];
+        c->start_h = kResolutionSizes[tag][1];
+    } else if (tag == -1) {
+        NSScreen *screen = _panel.screen ?: NSScreen.mainScreen;
+        c->start_w = (int)std::lround(screen.frame.size.width);
+        c->start_h = (int)std::lround(screen.frame.size.height);
+    }
+    _customWidth.integerValue = c->start_w;
+    _customHeight.integerValue = c->start_h;
     [self commit];
 }
 
