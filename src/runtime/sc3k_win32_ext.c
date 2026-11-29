@@ -192,10 +192,12 @@ void hle_gdi_release_dc(uint32_t hdc) {
 uint32_t hle_gdi_window_dc(void) {
     return 0;
 }
+/* The guest's desktop is the start size, so hle_dd_modes enumerates it and SC3U accepts -r<W>x<H>. */
+static int g_desk_w, g_desk_h;
 int hle_screen_desktop(int *w, int *h) {
-    if (w) *w = 0;
-    if (h) *h = 0;
-    return 0;
+    if (w) *w = g_desk_w;
+    if (h) *h = g_desk_h;
+    return g_desk_w > 0;
 }
 
 uint32_t hle_gdi_make_dib(int w, int h, int bpp, uint8_t *bits, int topdown, const uint32_t *ctab, int ncolors,
@@ -855,22 +857,21 @@ static const win32hle_shim g_cursor_ovr[] = {
 
 static char g_cmdline[256];
 
-/* Seed GOG install registry entries and -r<W>x<H> cmdline so SC3U 2.0.949 does not call SetDisplayMode(0, 0, 16). */
-/* SC3U takes any -r<W>x<H> (4:3, 16:10, 16:9, HiDPI): unset means its 1024x768, anything else is kept
- * between its 640x480 floor and 8K. */
-static int clamp_res(int v, int lo, int hi, int dflt) {
-    if (v <= 0) return dflt;
-    return v < lo ? lo : v > hi ? hi : v;
-}
-
+/* Seed GOG install registry entries and -r<W>x<H> cmdline so SC3U 2.0.949 does not call SetDisplayMode(0, 0, 16).
+ * SC3U only takes a -r size its EnumDisplayModes offers; any other stays windowed on a 640x480 primary. */
 static void seed_host_env(void) {
     const sc3k_config_t *cfg = sc3k_config_global();
-    const int sw = clamp_res(cfg ? cfg->start_w : 0, 640, 7680, 1024);
-    const int sh = clamp_res(cfg ? cfg->start_h : 0, 480, 4320, 768);
+    int sw = 0, sh = 0;
+    sc3k_config_start_size(cfg, &sw, &sh);
+    if (cfg && cfg->start_w > 0 && cfg->start_h > 0)
+        fprintf(stderr, "[res] requested %dx%d -> using %dx%d\n", cfg->start_w, cfg->start_h, sw, sh);
+    else
+        fprintf(stderr, "[res] requested match display -> using %dx%d\n", sw, sh);
     snprintf(g_cmdline, sizeof g_cmdline, "\"C:\\SC3K\\Apps\\SC3U.exe\" -r%dx%d%s", sw, sh,
              (cfg && cfg->skip_intro) ? " -intro:off" : "");
     hle_set_command_line(g_cmdline);
     hle_set_screen_size(sw, sh);
+    g_desk_w = sw, g_desk_h = sh;
 
     static const char k_sc3u[] = "Software\\Electronic Arts\\Maxis\\SimCity 3000 Unlimited";
     hle_reg_set_string(0x80000002u, k_sc3u, "InstalledPath", "C:\\SC3K\\Apps");

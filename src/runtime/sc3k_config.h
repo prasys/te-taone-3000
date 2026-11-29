@@ -11,6 +11,10 @@ extern "C" {
 
 enum { SC3K_FPS_AUTO = -1, SC3K_FPS_DISPLAY = -2 };
 
+/* SC3U only switches to a -r<W>x<H> size its DirectDraw mode list offers; win32hle lists the requested size
+ * when it lies inside these bounds (hle_dd_modes). start_w/start_h <= 0 means match the display. */
+enum { SC3K_RES_MIN_W = 640, SC3K_RES_MIN_H = 480, SC3K_RES_MAX_W = 3840, SC3K_RES_MAX_H = 2160 };
+
 typedef enum {
     SC3K_PRESET_CUSTOM = 0,
     SC3K_PRESET_POTATO,
@@ -92,6 +96,10 @@ int sc3k_config_snap_map_size(int size);
 int sc3k_config_parse_fps_cap(const char *s, int *out);
 const char *sc3k_config_fps_cap_name(int fps_cap);
 int sc3k_config_resolve_fps_cap(int fps_cap, int display_refresh);
+void sc3k_config_snap_resolution(int req_w, int req_h, int disp_w, int disp_h, int *out_w, int *out_h);
+void sc3k_config_fullscreen_area(int screen_w, int screen_h, int notch_h, int *out_w, int *out_h);
+void sc3k_config_set_display_size(int w, int h);
+void sc3k_config_start_size(const sc3k_config_t *cfg, int *out_w, int *out_h);
 
 const char *sc3k_config_preset_name(sc3k_preset_t p);
 int sc3k_config_parse_preset(const char *s);

@@ -279,9 +279,7 @@ static void map_mouse_xy(SDL_WindowID wid, float wx, float wy, int *gx, int *gy)
     int gw = 0, gh = 0, bpp = 0;
     hle_dd_mode(&gw, &gh, &bpp);
     if (gw <= 0 || gh <= 0) {
-        const sc3k_config_t *cfg = sc3k_config_global();
-        gw = cfg && cfg->start_w > 0 ? cfg->start_w : 1024;
-        gh = cfg && cfg->start_h > 0 ? cfg->start_h : 768;
+        sc3k_config_start_size(sc3k_config_global(), &gw, &gh);
     }
     SDL_Window *win = wid ? SDL_GetWindowFromID(wid) : NULL;
     int ww = 0, wh = 0, vx = 0, vy = 0, vw = 0, vh = 0, dw = 0, dh = 0;

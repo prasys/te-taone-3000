@@ -27,7 +27,7 @@ Native Apple Silicon (`arm64` macOS + **Metal** + **SDL3**) static recompilation
 - **Text:** the game's `.fbf` glyphs are re-rendered by an instanced Metal glyph pass at drawable resolution (`--no-gpu-glyphs` to disable). With `glyph_mode = vector` (default; `SC3K_GLYPH_MODE=bitmap` or the Settings checkbox switch it live), each glyph is redrawn from a matched system vector face fitted to the bitmap's ink box, and the scaled bitmap ink under it is erased. The layer is tagged `kCGColorSpaceSRGB` so ColorSync maps output to the display.
 - **Fullscreen:** native Spaces fullscreen with `Cmd+Return`, `Alt+Return`, or `F11` (no display mode switch).
 - **Settings:** native macOS menu bar and a `Cmd+,` Settings panel (tabs Display, Camera, City & Sim, Simulation, Performance, Game, Audio); changes apply live and persist to `sc3k_native_settings.ini` in the user dir.
-- **Game resolution:** choose a startup size in Settings (common presets, Match display, or custom dimensions); it persists as `start_w` / `start_h` and takes effect after restarting. `SC3K_START_W` and `SC3K_START_H` set the same values.
+- **Game resolution:** choose a startup size in Settings (common presets, Match display, or custom dimensions); it persists as `start_w` / `start_h` and takes effect after restarting. `SC3K_START_W` and `SC3K_START_H` set the same values. `0` / `auto` (the default) is Match display, re-evaluated at every launch from the main screen's fullscreen area (the 16:10 area below a notch). SC3U only switches to a `-r<W>x<H>` that its `EnumDisplayModes` offers; any other request leaves it windowed on a 640x480 primary. So `sc3k_config_start_size()` snaps every request into `640x480`..`3840x2160`, keeping the aspect. `seed_host_env()` then reports that size as the guest desktop, which `hle_dd_modes()` enumerates, and logs `[res] requested AxB -> using CxD`.
 - **Smooth ticker:** toggle ticker smoothing live in Settings or set `SC3K_TICKER_SMOOTH=1`.
 - **Modern Camera (clean-room):** `W`/`A`/`S`/`D` pan, `Q`/`E` rotate, middle-mouse (`M3`) drag, smooth wheel / trackpad zoom, sideways scroll pans. Disabled while an edit box has focus so typing stays typing; every held key, the `M3` drag, and the wheel fraction are released on focus loss, minimise, or hide.
 - **Big Cities & QoL:** `512`–`1024` maps, simulation-while-scrolling, clock rate, no-churn, sandbox/gentle abandonment options, disaster scan bounds, per-vehicle siren state, land-value fixes, sprite loader controls, highway speed, and optional no-pause windows, applied by `tools/sc3k_hooks.py` (`148` fail-closed hooks in `26` lifted shards; `run_lift.py` applies them, `--verify` refuses a partial set). Sprite loader defaults are 40 buildings per wake and 1000 µs sleep; highway speed defaults to 1.5×; sandbox and gentle default off.
@@ -98,9 +98,9 @@ Environment variables (each overrides the matching `sc3k_native_settings.ini` ke
 | --- | --- |
 | `SC3K_GAME_DIR`, `SC3K_USER_DIR`, `SC3K_MANIFEST` | Game data, saves/settings, and `modules_manifest.tsv` locations (the packaged app finds its own inside the bundle) |
 | `SC3K_PERMISSIVE=1`, `SC3K_TRACE_EH=1`, `SC3K_DDTRACE=1` | Bring-up: run despite unresolved imports; trace C++ EH; trace DirectDraw |
-| `SC3K_PRESET=potato\|balanced\|quality`, `SC3K_POTATO=1` | Quality presets (potato = `800x600` at 45 FPS) |
+| `SC3K_PRESET=potato\|balanced\|quality`, `SC3K_POTATO=1` | Quality presets (potato = `800x600` at 45 FPS; balanced = defaults; balanced and quality match the display at auto FPS) |
 | `SC3K_FPS_CAP=auto\|display\|45\|60\|...` | `auto` = largest divisor of the display refresh `<= 60`. SC3U has no limiter and moves the camera `32 px/frame`, so keep `45`–`60` Hz |
-| `SC3K_START_W`, `SC3K_START_H` | Startup game resolution (restart required) |
+| `SC3K_START_W`, `SC3K_START_H` | Startup game resolution (`0`/`auto` = match display, default; snapped into `640x480`..`3840x2160`; restart required) |
 | `SC3K_SCALE_MODE=sharp\|integer\|nearest\|linear\|metalfx` | Scaler (default `sharp`) |
 | `SC3K_SHARPNESS`, `SC3K_RETINA_SCALE=1\|2\|auto`, `SC3K_HUD_SCALE=auto\|1.0..3.0` | Sharp scaler strength, drawable scale, HUD scale |
 | `SC3K_FULLSCREEN`, `SC3K_GPU_GLYPHS`, `SC3K_GPU_THREAD`, `SC3K_GLYPH_MODE=vector\|bitmap`, `SC3K_TICKER_SMOOTH=0\|1` | Presenter and text options |
@@ -112,7 +112,7 @@ Environment variables (each overrides the matching `sc3k_native_settings.ini` ke
 | `SC3K_SKIP_INTRO`, `SC3K_HEADLESS`, `SC3K_PERF=1` | Runtime and diagnostics |
 | `SC3K_DUMP_FRAMES=<list>`, `SC3K_DUMP_DIR=<dir>` | Frame capture (`all`, `N`, `N-M`, comma separated) |
 
-Defaults (from `src/runtime/sc3k_config.c`): `scale_mode=sharp`, `fps_cap=auto`, `start_w/h=1024×768`, `sharpness=0.55`, `glyph_mode=vector`, `modern_camera=1`, `scroll_speed=24`, `drag_divisor=3`, `drag_deadzone=4`, `overscroll=75`, `big_city_enabled=1`, `big_city_size=512`, `sim_clock_ms=50`, `sim_lv_wrap_fix=1`, `sim_siren_fix=0`, `sim_no_churn=0`, `sim_sandbox=0`, `sim_gentle=0`, `sim_gentle_share=25`, `spr_budget=40`, `spr_sleep_us=1000`, `hwy_speed=1.5`, `sim_nopause=0`, `speed_keys=1`, `autosave_minutes=10`, `autosave_slots=3`, `audio volume=0.85`.
+Defaults (from `src/runtime/sc3k_config.c`): `scale_mode=sharp`, `fps_cap=auto`, `start_w/h=0` (match display), `retina_scale=auto`, `sharpness=0.55`, `glyph_mode=vector`, `modern_camera=1`, `scroll_speed=24`, `drag_divisor=3`, `drag_deadzone=4`, `overscroll=75`, `big_city_enabled=1`, `big_city_size=512`, `sim_clock_ms=50`, `sim_lv_wrap_fix=1`, `sim_siren_fix=0`, `sim_no_churn=0`, `sim_sandbox=0`, `sim_gentle=0`, `sim_gentle_share=25`, `spr_budget=40`, `spr_sleep_us=1000`, `hwy_speed=1.5`, `sim_nopause=0`, `speed_keys=1`, `autosave_minutes=10`, `autosave_slots=3`, `audio volume=0.85`.
 
 ## Tests
 

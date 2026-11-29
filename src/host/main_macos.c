@@ -619,6 +619,9 @@ void sc3k_macos_ui_install(void) {}
 void sc3k_macos_ui_open_settings(void) {}
 void sc3k_macos_ui_sync(void) {}
 void sc3k_macos_ui_set_app_icon(void) {}
+void sc3k_macos_display_area(int *w, int *h) {
+    *w = 0, *h = 0;
+}
 #endif
 
 #ifndef SC3K_HOST_NO_MAIN
@@ -719,8 +722,9 @@ static void *game_thread(void *arg) {
 
 static int open_window(const sc3k_config_t *cfg) {
     SDL_WindowFlags fl = SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE;
-    g_main_win = SDL_CreateWindow("Te T\xC4\x81one 3000", cfg->start_w > 0 ? cfg->start_w : 1024,
-                                  cfg->start_h > 0 ? cfg->start_h : 768, fl);
+    int start_w = 0, start_h = 0;
+    sc3k_config_start_size(cfg, &start_w, &start_h);
+    g_main_win = SDL_CreateWindow("Te T\xC4\x81one 3000", start_w, start_h, fl);
     SDL_MetalView view = g_main_win ? SDL_Metal_CreateView(g_main_win) : NULL;
     void *layer = view ? SDL_Metal_GetLayer(view) : NULL;
     g_presenter = layer ? sc3k_metal_create(layer, 0, cfg->scale_mode) : NULL;
@@ -778,6 +782,11 @@ int main(int argc, char **argv) {
     if (!SDL_Init(init)) return fprintf(stderr, "[host] SDL_Init: %s\n", SDL_GetError()), 1;
     if (cfg->headless) refresh_fps_cap();
     g_wake_event = SDL_RegisterEvents(1);
+    if (!cfg->headless) {
+        int disp_w = 0, disp_h = 0;
+        sc3k_macos_display_area(&disp_w, &disp_h);
+        sc3k_config_set_display_size(disp_w, disp_h);
+    }
 
     hle_mem_init();
     sc3k_eh_init();

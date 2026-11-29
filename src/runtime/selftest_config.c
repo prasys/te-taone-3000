@@ -88,7 +88,7 @@ static void check_defaults(void) {
     CHECK(nearf(c.audio_volume, 0.85f), "default audio_volume 0.85");
     CHECK(c.perf_hud == 0, "default perf_hud 0");
     CHECK(c.permissive == 0, "default permissive 0");
-    CHECK(c.start_w == 1024 && c.start_h == 768, "default window 1024x768");
+    CHECK(c.start_w == 0 && c.start_h == 0, "default resolution matches the display");
     CHECK(c.dump_frames[0] == 0 && c.dump_dir[0] == 0, "default dump strings empty");
 
     CHECK(c.fullscreen == 0, "default fullscreen 0");
@@ -110,7 +110,7 @@ static void check_defaults(void) {
     CHECK(c.sim_siren_fix == 0 && c.sim_lv_wrap_fix == 1, "default siren fix off pending live verification; LV fix on");
     CHECK(c.sim_no_churn == 0, "default sim_no_churn 0");
     CHECK(c.sim_sandbox == 0 && c.sim_gentle == 0 && c.sim_gentle_share == 25, "default abandonment options");
-    CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_CUSTOM, "auto fps means default is CUSTOM");
+    CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_BALANCED, "defaults are the balanced preset");
 }
 
 static void check_presets(void) {
@@ -127,14 +127,15 @@ static void check_presets(void) {
 
     sc3k_config_apply_preset(&c, SC3K_PRESET_BALANCED);
     CHECK(c.scale_mode == SC3K_SCALE_SHARP && c.retina_scale == SC3K_RETINA_AUTO, "balanced mode/retina");
-    CHECK(c.fps_cap == 60 && c.potato == 0, "balanced fps/flag");
-    CHECK(c.start_w == 1024 && c.start_h == 768, "balanced window");
+    CHECK(c.fps_cap == SC3K_FPS_AUTO && c.potato == 0, "balanced fps auto/flag");
+    CHECK(c.start_w == 0 && c.start_h == 0, "balanced matches the display");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_BALANCED, "detect BALANCED");
 
     sc3k_config_apply_preset(&c, SC3K_PRESET_QUALITY);
     CHECK(c.scale_mode == SC3K_SCALE_METALFX, "quality scale metalfx");
     CHECK(c.retina_scale == SC3K_RETINA_2X, "quality retina 2x");
-    CHECK(c.fps_cap == 60 && c.potato == 0, "quality fps/flag");
+    CHECK(c.fps_cap == SC3K_FPS_AUTO && c.potato == 0, "quality fps auto/flag");
+    CHECK(c.start_w == 0 && c.start_h == 0, "quality matches the display");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_QUALITY, "detect QUALITY");
 
     sc3k_config_apply_preset(&c, SC3K_PRESET_POTATO);
@@ -561,7 +562,7 @@ static void check_ini_roundtrip(void) {
     setenv("SC3K_FPS_CAP", "30", 1);
     sc3k_config_apply_env(&scripted);
     CHECK(scripted.fps_cap == 30, "env fps overrides ini");
-    CHECK(scripted.start_w == 1024 && scripted.retina_scale == SC3K_RETINA_AUTO, "env preset overrides ini");
+    CHECK(scripted.start_w == 0 && scripted.retina_scale == SC3K_RETINA_AUTO, "env preset overrides ini");
     clear_env();
 
     unlink(ini_path);
@@ -618,6 +619,59 @@ static void check_game_settings(void) {
     rmdir(dir);
 }
 
+static void expect_res(int rw, int rh, int dw, int dh, int ew, int eh, const char *what) {
+    int w = -1, h = -1;
+    sc3k_config_snap_resolution(rw, rh, dw, dh, &w, &h);
+    char msg[160];
+    snprintf(msg, sizeof msg, "%s: %dx%d (display %dx%d) -> %dx%d, want %dx%d", what, rw, rh, dw, dh, w, h, ew, eh);
+    CHECK(w == ew && h == eh, msg);
+}
+
+static void check_resolution(void) {
+    expect_res(1024, 768, 1728, 1080, 1024, 768, "in-range request kept");
+    expect_res(1728, 1117, 0, 0, 1728, 1117, "odd display size kept (win32hle enumerates it)");
+    expect_res(0, 0, 1728, 1080, 1728, 1080, "match display");
+    expect_res(0, 768, 1920, 1080, 1920, 1080, "half-set request matches the display");
+    expect_res(0, 0, 0, 0, 1024, 768, "no display falls back to 1024x768");
+    expect_res(3456, 2234, 0, 0, 3341, 2160, "pixel-sized Retina request scaled to the 2160 cap, aspect kept");
+    expect_res(5120, 2880, 0, 0, 3840, 2160, "5K scaled to 4K");
+    expect_res(7680, 2160, 0, 0, 3840, 1080, "ultrawide scaled to the width cap");
+    expect_res(320, 240, 0, 0, 640, 480, "small 4:3 scaled up to 640x480");
+    expect_res(800, 450, 0, 0, 854, 480, "small 16:9 scaled up keeping aspect");
+    expect_res(320, 8000, 0, 0, 640, 2160, "too extreme for both bounds clamps");
+    int w = 0, h = 0;
+    sc3k_config_fullscreen_area(1728, 1117, 32, &w, &h);
+    CHECK(w == 1728 && h == 1080, "16-inch notched fullscreen area 1728x1080");
+    sc3k_config_fullscreen_area(1512, 982, 32, &w, &h);
+    CHECK(w == 1512 && h == 945, "14-inch notched fullscreen area 1512x945");
+    sc3k_config_fullscreen_area(1920, 1080, 0, &w, &h);
+    CHECK(w == 1920 && h == 1080, "unnotched display keeps its frame");
+
+    sc3k_config_t c;
+    sc3k_config_defaults(&c);
+    sc3k_config_set_display_size(1728, 1080);
+    sc3k_config_start_size(&c, &w, &h);
+    CHECK(w == 1728 && h == 1080, "default start size follows the display");
+    sc3k_config_set_display_size(1920, 1080);
+    sc3k_config_start_size(&c, &w, &h);
+    CHECK(w == 1920 && h == 1080, "default re-evaluates on another display");
+    c.start_w = 1280, c.start_h = 720;
+    sc3k_config_start_size(&c, &w, &h);
+    CHECK(w == 1280 && h == 720, "explicit size kept over the display");
+    sc3k_config_set_display_size(0, 0);
+
+    setenv("SC3K_START_W", "auto", 1);
+    setenv("SC3K_START_H", "0", 1);
+    c.start_w = 1280, c.start_h = 720;
+    sc3k_config_apply_env(&c);
+    CHECK(c.start_w == 0 && c.start_h == 0, "SC3K_START_W=auto / SC3K_START_H=0 select match display");
+    c.start_w = 1280;
+    setenv("SC3K_START_W", "100", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.start_w == 1280, "SC3K_START_W below 320 ignored");
+    clear_env();
+}
+
 int main(void) {
     clear_env();
     check_game_settings();
@@ -627,6 +681,7 @@ int main(void) {
     check_fps_caps();
     check_scale_modes();
     check_snap();
+    check_resolution();
     check_env();
     check_env_camera_mods();
     check_dump_frames();

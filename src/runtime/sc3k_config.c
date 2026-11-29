@@ -103,6 +103,16 @@ static int parse_int(const char *s, int lo, int hi, int *out) {
     return 1;
 }
 
+/* 0, "auto" or "display" select Match display. */
+static int parse_start_dim(const char *s, int lo, int *out) {
+    if (s && (!strcasecmp(s, "auto") || !strcasecmp(s, "display"))) {
+        *out = 0;
+        return 1;
+    }
+    if (!parse_int(s, 0, 8192, out)) return 0;
+    return *out == 0 || *out >= lo;
+}
+
 int sc3k_config_parse_fps_cap(const char *s, int *out) {
     if (!s || !out) return 0;
     if (!strcasecmp(s, "auto")) {
@@ -130,6 +140,54 @@ int sc3k_config_resolve_fps_cap(int fps_cap, int display_refresh) {
     for (int cap = 60; cap >= 1; cap--)
         if (display_refresh % cap == 0) return cap;
     return display_refresh / 2 >= 30 ? display_refresh / 2 : display_refresh;
+}
+
+static int clamp_dim(int64_t v, int lo, int hi) {
+    return (int)(v < lo ? lo : v > hi ? hi : v);
+}
+
+/* Keeps the aspect while fitting the bounds; a size too extreme for both bounds keeps the nearer edge. */
+void sc3k_config_snap_resolution(int req_w, int req_h, int disp_w, int disp_h, int *out_w, int *out_h) {
+    int64_t w = req_w, h = req_h;
+    if (w <= 0 || h <= 0) w = disp_w, h = disp_h;
+    if (w <= 0 || h <= 0) w = 1024, h = 768;
+    if (w > SC3K_RES_MAX_W || h > SC3K_RES_MAX_H) {
+        if (w * SC3K_RES_MAX_H > h * SC3K_RES_MAX_W)
+            h = h * SC3K_RES_MAX_W / w, w = SC3K_RES_MAX_W;
+        else
+            w = w * SC3K_RES_MAX_H / h, h = SC3K_RES_MAX_H;
+    }
+    if (w < SC3K_RES_MIN_W || h < SC3K_RES_MIN_H) {
+        if (w * SC3K_RES_MIN_H < h * SC3K_RES_MIN_W)
+            h = (h * SC3K_RES_MIN_W + w - 1) / w, w = SC3K_RES_MIN_W;
+        else
+            w = (w * SC3K_RES_MIN_H + h - 1) / h, h = SC3K_RES_MIN_H;
+    }
+    if (out_w) *out_w = clamp_dim(w, SC3K_RES_MIN_W, SC3K_RES_MAX_W);
+    if (out_h) *out_h = clamp_dim(h, SC3K_RES_MIN_H, SC3K_RES_MAX_H);
+}
+
+/* macOS fullscreen on a notched MacBook keeps the 16:10 area below the notch (1728x1080 of 1728x1117,
+ * 1512x945 of 1512x982), slightly less than the safe-area inset alone suggests. */
+void sc3k_config_fullscreen_area(int screen_w, int screen_h, int notch_h, int *out_w, int *out_h) {
+    int h = screen_h;
+    if (notch_h > 0 && screen_w > 0) {
+        const int below = screen_h - notch_h, wide = screen_w * 10 / 16;
+        h = below < wide ? below : wide;
+    }
+    if (out_w) *out_w = screen_w;
+    if (out_h) *out_h = h;
+}
+
+static int g_disp_w, g_disp_h;
+
+void sc3k_config_set_display_size(int w, int h) {
+    g_disp_w = w > 0 ? w : 0;
+    g_disp_h = h > 0 ? h : 0;
+}
+
+void sc3k_config_start_size(const sc3k_config_t *cfg, int *out_w, int *out_h) {
+    sc3k_config_snap_resolution(cfg ? cfg->start_w : 0, cfg ? cfg->start_h : 0, g_disp_w, g_disp_h, out_w, out_h);
 }
 
 static int parse_float(const char *s, float lo, float hi, float *out) {
@@ -167,8 +225,8 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->audio_volume = 0.85f;
     cfg->perf_hud = 0;
     cfg->permissive = 0;
-    cfg->start_w = 1024;
-    cfg->start_h = 768;
+    cfg->start_w = 0;
+    cfg->start_h = 0;
     cfg->fullscreen = 0;
     cfg->sharpness = 0.55f;
     cfg->gpu_glyphs = 1;
@@ -215,18 +273,18 @@ void sc3k_config_apply_preset(sc3k_config_t *cfg, sc3k_preset_t preset) {
     case SC3K_PRESET_BALANCED:
         cfg->scale_mode = SC3K_SCALE_SHARP;
         cfg->retina_scale = SC3K_RETINA_AUTO;
-        cfg->fps_cap = 60;
+        cfg->fps_cap = SC3K_FPS_AUTO;
         cfg->potato = 0;
-        cfg->start_w = 1024;
-        cfg->start_h = 768;
+        cfg->start_w = 0;
+        cfg->start_h = 0;
         break;
     case SC3K_PRESET_QUALITY:
         cfg->scale_mode = SC3K_SCALE_METALFX;
         cfg->retina_scale = SC3K_RETINA_2X;
-        cfg->fps_cap = 60;
+        cfg->fps_cap = SC3K_FPS_AUTO;
         cfg->potato = 0;
-        cfg->start_w = 1024;
-        cfg->start_h = 768;
+        cfg->start_w = 0;
+        cfg->start_h = 0;
         break;
     case SC3K_PRESET_CUSTOM:
     default:
@@ -294,9 +352,9 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
         } else if (!strcasecmp(key, "hud_scale")) {
             set_hud_scale(cfg, v);
         } else if (!strcasecmp(key, "start_w") || !strcasecmp(key, "width")) {
-            if (parse_int(v, 320, 8192, &i)) cfg->start_w = i;
+            if (parse_start_dim(v, 320, &i)) cfg->start_w = i;
         } else if (!strcasecmp(key, "start_h") || !strcasecmp(key, "height")) {
-            if (parse_int(v, 240, 8192, &i)) cfg->start_h = i;
+            if (parse_start_dim(v, 240, &i)) cfg->start_h = i;
         } else if (!strcasecmp(key, "fullscreen")) {
             i = parse_bool(v);
             if (i >= 0) cfg->fullscreen = i;

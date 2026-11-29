@@ -70,7 +70,7 @@ NSString *ns(const char *s) {
 @implementation SC3KUI {
     NSPanel *_panel;
     NSPopUpButton *_preset, *_scale, *_retina, *_fps, *_mapSize, *_resolution;
-    NSTextField *_customWidth, *_customHeight;
+    NSTextField *_customWidth, *_customHeight, *_resolutionNote;
     NSSlider *_sharpness, *_volume, *_scrollSpeed, *_dragDivisor, *_deadzone, *_overscroll, *_clock, *_sprBudget,
         *_sprSleep, *_hwySpeed, *_gentleShare;
     NSTextField *_sharpnessLbl, *_volumeLbl, *_scrollSpeedLbl, *_dragDivisorLbl, *_deadzoneLbl, *_overscrollLbl,
@@ -220,7 +220,7 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
         @[ label("Frame cap (fps):"), _fps ],
         @[ label("Game resolution:"), _resolution ],
         @[ label("Custom W × H:"), [NSStackView stackViewWithViews:@[ _customWidth, label("×"), _customHeight ]] ],
-        @[ NSGridCell.emptyContentView, note("Resolution applies after restart.") ],
+        @[ NSGridCell.emptyContentView, _resolutionNote = note("Resolution applies after restart.") ],
         @[ NSGridCell.emptyContentView, _tickerSmooth ],
         @[ NSGridCell.emptyContentView, _fullscreen ],
         @[ NSGridCell.emptyContentView, _gpuGlyphs ],
@@ -370,12 +370,11 @@ static int is_on(NSButton *b) {
     select_tag(_scale, c->scale_mode);
     select_tag(_retina, c->retina_scale);
     select_tag(_fps, c->fps_cap);
-    int tag = -2;
+    int tag = c->start_w > 0 && c->start_h > 0 ? -2 : -1;
     for (size_t i = 0; i < std::size(kResolutionSizes); ++i)
         if (kResolutionSizes[i][0] == c->start_w && kResolutionSizes[i][1] == c->start_h) tag = (int)i;
     select_tag(_resolution, tag);
-    _customWidth.integerValue = c->start_w;
-    _customHeight.integerValue = c->start_h;
+    [self showResolution];
     select_tag(_mapSize, sc3k_config_snap_map_size(c->big_city_size));
     _sharpness.doubleValue = c->sharpness;
     _volume.doubleValue = c->audio_volume;
@@ -418,6 +417,15 @@ static int is_on(NSButton *b) {
     _sharpness.enabled = c->scale_mode == SC3K_SCALE_SHARP || c->scale_mode == SC3K_SCALE_METALFX;
     _vectorGlyphs.enabled = c->gpu_glyphs != 0;
     [self refreshLabels];
+}
+
+/* The fields and note show the size SC3U will be given, so a snapped request is visible before restart. */
+- (void)showResolution {
+    int w = 0, h = 0;
+    sc3k_config_start_size(sc3k_config_global(), &w, &h);
+    _customWidth.integerValue = w;
+    _customHeight.integerValue = h;
+    _resolutionNote.stringValue = [NSString stringWithFormat:@"Starts at %d × %d. Applies after restart.", w, h];
 }
 
 - (void)readIntoConfig {
@@ -471,9 +479,11 @@ static int is_on(NSButton *b) {
     if (sender == _customWidth || sender == _customHeight) {
         int w = (int)_customWidth.integerValue, h = (int)_customHeight.integerValue;
         if (w < 320 || w > 8192 || h < 240 || h > 8192) return;
+        sc3k_config_snap_resolution(w, h, 0, 0, &w, &h);
         sc3k_config_global()->start_w = w;
         sc3k_config_global()->start_h = h;
         select_tag(_resolution, -2);
+        [self showResolution];
     }
     [self readIntoConfig];
     _gentleShare.enabled = sc3k_config_global()->sim_gentle != 0;
@@ -487,12 +497,10 @@ static int is_on(NSButton *b) {
         c->start_w = kResolutionSizes[tag][0];
         c->start_h = kResolutionSizes[tag][1];
     } else if (tag == -1) {
-        NSScreen *screen = _panel.screen ?: NSScreen.mainScreen;
-        c->start_w = (int)std::lround(screen.frame.size.width);
-        c->start_h = (int)std::lround(screen.frame.size.height);
+        c->start_w = 0;
+        c->start_h = 0;
     }
-    _customWidth.integerValue = c->start_w;
-    _customHeight.integerValue = c->start_h;
+    [self showResolution];
     [self commit];
 }
 
@@ -675,6 +683,17 @@ void sc3k_macos_ui_set_app_icon(void) {
                   (long)icon.representations.count, path.UTF8String);
       }
     });
+}
+
+/* Main thread only. Points, as start_w/start_h are, for the screen the window opens on. */
+void sc3k_macos_display_area(int *w, int *h) {
+    *w = 0, *h = 0;
+    NSScreen *screen = NSScreen.mainScreen;
+    if (!screen) return;
+    int notch = 0;
+    if (@available(macOS 12.0, *)) notch = (int)std::lround(screen.safeAreaInsets.top);
+    sc3k_config_fullscreen_area((int)std::lround(screen.frame.size.width), (int)std::lround(screen.frame.size.height),
+                                notch, w, h);
 }
 
 void sc3k_macos_ui_install(void) {

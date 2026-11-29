@@ -82,7 +82,7 @@ Press `Cmd`+`,` or choose Settings… from the app menu. Most changes apply stra
 
 ### Display
 
-Preset sets several options at once: Potato, Balanced or Quality. It switches to Custom as soon as you change something yourself.
+Preset sets several options at once: Potato, Balanced or Quality. It switches to Custom as soon as you change something yourself. Restore Defaults gives you Balanced, which uses Match display, Auto frame cap and Auto Retina.
 
 Scaling is how the game picture gets enlarged. Sharp (Recommended) is clean and crisp, and Sharpness fine-tunes it (0.55 is the default and suits most screens). MetalFX uses Apple's upscaler on the city view only, which looks nicer in very large windows while the side panels and text stay crisp. Nearest, Integer and Linear are there too.
 
@@ -90,7 +90,7 @@ Leave Retina on Auto unless you have a reason not to. It needs a restart.
 
 Leave Frame cap (fps) on Auto (match display). The game has no speed limit of its own and moves the camera a fixed distance every frame, so Auto picks a smooth rate of 60 or less that suits your screen.
 
-Game resolution is the size the game itself runs at. Match display gives the sharpest text. You can also pick a preset size, or choose Custom and type a size into Custom W × H. This one needs a restart.
+Game resolution is the size the game itself runs at. Match display is the default and gives the sharpest text. It checks your screen each time the game starts, so on a MacBook with a notch it picks the area below the notch (1728 × 1080 on a 16-inch), and on a 1920 × 1080 monitor it picks 1920 × 1080. You can also pick a preset size, or choose Custom and type a size into Custom W × H. The game accepts sizes from 640 × 480 to 3840 × 2160, so a size outside that range is scaled to fit, keeping its shape. The note under the setting shows the size the game will actually start at. This one needs a restart.
 
 GPU HiDPI text and Vector text (redrawn at display resolution) redraw the game's text at your screen's full sharpness. Keep both on, or turn off Vector text if you'd like the original bitmap look. A change to GPU HiDPI text takes effect on the next launch.
 
