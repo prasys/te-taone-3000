@@ -497,7 +497,7 @@ uint32_t (*hle_dd_qi_hook)(const uint8_t *iid);
 void (*hle_dd_primary_hook)(void);
 /* Called before the pixels move: the primary hook those pixels fire must already see the matching glyph records. */
 void (*hle_dd_glyph_blt_hook)(uint32_t dst_surf, int dl, int dt, int dr, int db, uint32_t src_surf, int sl, int st,
-                              int sr, int sb, int keyed, int is_fill);
+                              int sr, int sb, int keyed, uint32_t key_lo, uint32_t key_hi, int is_fill);
 uint32_t hle_dd_primary_surface_va(void) { return g_primary ? g_primary->self : 0; }
 static void mark(surf_t *d) {
     d->gen++;
@@ -608,7 +608,7 @@ static void sf_Blt(void) {                               /* (this, dstRect, src,
     get_rect(A32(1), d, &dl, &dt, &dr, &db);
     if (fl & DDBLT_COLORFILL) {
         TOUCH(d);
-        if (hle_dd_glyph_blt_hook) hle_dd_glyph_blt_hook(d->self, dl, dt, dr, db, 0, 0, 0, 0, 0, 0, 1);
+        if (hle_dd_glyph_blt_hook) hle_dd_glyph_blt_hook(d->self, dl, dt, dr, db, 0, 0, 0, 0, 0, 0, 0, 0, 1);
         fill(d, dl, dt, dr, db, fx ? MEM32(fx + 80) : 0);
         RET(DD_OK, 6);
     }
@@ -620,7 +620,7 @@ static void sf_Blt(void) {                               /* (this, dstRect, src,
     if ((fl & DDBLT_KEYSRCOVERRIDE) && fx) keyed = 1, lo = MEM32(fx + 92), hi = MEM32(fx + 96);
     else if ((fl & DDBLT_KEYSRC) && s->ck_src) keyed = 1, lo = s->ck_lo, hi = s->ck_hi;
     if (hi < lo) hi = lo;
-    if (hle_dd_glyph_blt_hook) hle_dd_glyph_blt_hook(d->self, dl, dt, dr, db, s->self, sl, st, sr, sb, keyed, 0);
+    if (hle_dd_glyph_blt_hook) hle_dd_glyph_blt_hook(d->self, dl, dt, dr, db, s->self, sl, st, sr, sb, keyed, lo, hi, 0);
     if (!(hle_dd_blit_hook && hle_dd_blit_hook(d, dl, dt, dr, db, s, sl, st, sr, sb, keyed, lo, hi))) {
         TOUCH(d); TOUCH(s);
         blit(d, dl, dt, dr, db, s, sl, st, sr, sb, keyed, lo, hi);
@@ -637,7 +637,7 @@ static void sf_BltFast(void) {                           /* (this, x, y, src, sr
     int keyed = (A32(5) & DDBLTFAST_SRCCOLORKEY) && s->ck_src;
     uint32_t hi = s->ck_hi < s->ck_lo ? s->ck_lo : s->ck_hi;
     if (hle_dd_glyph_blt_hook)
-        hle_dd_glyph_blt_hook(d->self, x, y, x + (sr - sl), y + (sb - st), s->self, sl, st, sr, sb, keyed, 0);
+        hle_dd_glyph_blt_hook(d->self, x, y, x + (sr - sl), y + (sb - st), s->self, sl, st, sr, sb, keyed, s->ck_lo, hi, 0);
     if (!(hle_dd_blit_hook && hle_dd_blit_hook(d, x, y, x + (sr - sl), y + (sb - st), s, sl, st, sr, sb, keyed, s->ck_lo, hi))) {
         TOUCH(d); TOUCH(s);
         blit(d, x, y, x + (sr - sl), y + (sb - st), s, sl, st, sr, sb, keyed, s->ck_lo, hi);

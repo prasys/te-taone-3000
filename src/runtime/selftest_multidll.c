@@ -698,7 +698,8 @@ static struct {
     int d[4], s[4];
 } g_hb;
 static void rec_blt(uint32_t dst, int dl, int dt, int dr, int db, uint32_t src, int sl, int st, int sr, int sb,
-                    int keyed, int is_fill) {
+                    int keyed, uint32_t key_lo, uint32_t key_hi, int is_fill) {
+    (void)key_lo, (void)key_hi;
     g_hb.n++, g_hb.dst = dst, g_hb.src = src, g_hb.keyed = keyed, g_hb.fill = is_fill;
     g_hb.d[0] = dl, g_hb.d[1] = dt, g_hb.d[2] = dr, g_hb.d[3] = db;
     g_hb.s[0] = sl, g_hb.s[1] = st, g_hb.s[2] = sr, g_hb.s[3] = sb;

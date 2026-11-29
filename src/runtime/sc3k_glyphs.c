@@ -199,8 +199,44 @@ static void copy_recs(gsurf_t *ds, const gsurf_t *ss, const int32_t *src, int32_
     free(tmp);
 }
 
+/* Called before the blit writes, so for a self-copy the source still holds what is about to be copied. */
+static int src_key_free(uint32_t src, const uint32_t *key, int32_t l, int32_t t, int32_t r, int32_t b) {
+    uint8_t *px;
+    int w, h, pitch, bpp;
+    if (!hle_dd_surface_pixels(src, &px, &w, &h, &pitch, &bpp) || !px || (bpp != 8 && bpp != 16) || l < 0 || t < 0 ||
+        r > w || b > h || r <= l || b <= t)
+        return 0;
+    const uint32_t lo = key[0], hi = key[1];
+    for (int32_t y = t; y < b; y++) {
+        const uint8_t *row = px + (size_t)y * (size_t)pitch;
+        for (int32_t x = l; x < r; x++) {
+            const uint32_t v = bpp == 8 ? row[x] : (uint32_t)((const uint16_t *)(const void *)row)[x];
+            if (v >= lo && v <= hi) return 0;
+        }
+    }
+    return 1;
+}
+
+/* A keyed copy still overwrites every pixel whose source is not the key. The ticker scrolls its opaque strip with a
+ * keyed self-Blt; treating that as transparent left each step's records behind and the overlay smeared. */
+static void cover_keyed(gsurf_t *ds, uint32_t src, const uint32_t *key, const int32_t *drc, int32_t ox, int32_t oy) {
+    const int n = ds->n;
+    int32_t (*hit)[4] = n ? malloc((size_t)n * sizeof *hit) : NULL;
+    if (!hit) return;
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        const int32_t *c = ds->r[i].c;
+        const int32_t l = imax(c[0], drc[0]), t = imax(c[1], drc[1]), r = imin(c[2], drc[2]), b = imin(c[3], drc[3]);
+        if (r > l && b > t && src_key_free(src, key, l - ox, t - oy, r - ox, b - oy))
+            hit[k][0] = l, hit[k][1] = t, hit[k][2] = r, hit[k][3] = b, k++;
+    }
+    for (int i = 0; i < k; i++)
+        cover(ds, hit[i]);
+    free(hit);
+}
+
 static void glyph_blt_locked(uint32_t dst, int dl, int dt, int dr, int db, uint32_t src, int sl, int st, int sr, int sb,
-                             int keyed, int is_fill) {
+                             int keyed, const uint32_t *key, int is_fill) {
     const int32_t drc[4] = {dl, dt, dr, db}, src_rc[4] = {sl, st, sr, sb};
     gsurf_t *ds = surf_rec(dst, 0);
     const gsurf_t *ss = src ? surf_rec(src, 0) : NULL;
@@ -210,24 +246,31 @@ static void glyph_blt_locked(uint32_t dst, int dl, int dt, int dr, int db, uint3
     if (ss == ds && one_to_one) {
         gsurf_t moved = {0, 0, 0, 0, NULL};
         copy_recs(&moved, ss, src_rc, dl - sl, dt - st, drc);
-        if (!keyed) cover(ds, drc);
+        if (!keyed)
+            cover(ds, drc);
+        else
+            cover_keyed(ds, src, key, drc, dl - sl, dt - st);
         for (int i = 0; i < moved.n; i++) {
             grec_t *r = push_rec(ds);
             if (r) *r = moved.r[i];
         }
         free(moved.r);
     } else {
-        if (is_fill || !keyed) cover(ds, drc);
+        if (is_fill || !keyed)
+            cover(ds, drc);
+        else if (one_to_one)
+            cover_keyed(ds, src, key, drc, dl - sl, dt - st);
         if (one_to_one && ss && ss->n) copy_recs(ds, ss, src_rc, dl - sl, dt - st, drc);
     }
 }
 
 static void glyph_blt(uint32_t dst, int dl, int dt, int dr, int db, uint32_t src, int sl, int st, int sr, int sb,
-                      int keyed, int is_fill) {
+                      int keyed, uint32_t key_lo, uint32_t key_hi, int is_fill) {
+    const uint32_t key[2] = {key_lo, key_hi < key_lo ? key_lo : key_hi};
     const uint32_t primary = hle_dd_primary_surface_va();
     pthread_mutex_lock(&g_glyph_mx);
     g_primary_surf = primary;
-    glyph_blt_locked(dst, dl, dt, dr, db, src, sl, st, sr, sb, keyed, is_fill);
+    glyph_blt_locked(dst, dl, dt, dr, db, src, sl, st, sr, sb, keyed, key, is_fill);
     if (dst == primary) push_primary_locked();
     pthread_mutex_unlock(&g_glyph_mx);
 }

@@ -378,7 +378,7 @@ extern void (*hle_dd_primary_hook)(void);            /* the primary's pixels or 
  * unclipped rects, so a host can follow what was copied where (text records, an HD layer). */
 extern void (*hle_dd_glyph_blt_hook)(uint32_t dst_surf, int dl, int dt, int dr, int db,
                                      uint32_t src_surf, int sl, int st, int sr, int sb,
-                                     int keyed, int is_fill);
+                                     int keyed, uint32_t key_lo, uint32_t key_hi, int is_fill);
 uint32_t hle_dd_primary_surface_va(void);            /* the primary surface object, 0 if none */
 int  hle_dd_flipping(void);                          /* 1 inside that hook for a Flip: a frame to show, each one */
 int  hle_dd_surface_pixels(uint32_t obj, uint8_t **px, int *w, int *h, int *pitch, int *bpp);   /* 0: not a surface */

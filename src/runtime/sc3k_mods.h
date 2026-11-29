@@ -44,6 +44,7 @@ int sc3k_mod_sim_run_while_scrolling(void);
 double sc3k_mod_sim_scroll_anim_rate(void);
 uint32_t sc3k_mod_sim_clock_ms(void);
 uint32_t sc3k_mod_siren_threshold(void);
+void sc3k_mod_ticker_paint(uint32_t ticker_va);
 uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count);
 int sc3k_mod_no_churn_enabled(void);
 

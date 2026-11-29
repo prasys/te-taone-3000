@@ -26,13 +26,13 @@ static int nearf(float a, float b) {
 
 static void clear_env(void) {
     static const char *const vars[] = {
-        "SC3K_PRESET",        "SC3K_POTATO",       "SC3K_SCALE_MODE",      "SC3K_RETINA_SCALE",    "SC3K_FPS_CAP",
-        "SC3K_HUD_SCALE",     "SC3K_SKIP_INTRO",   "SC3K_HEADLESS",        "SC3K_AUDIO",           "SC3K_AUDIO_VOLUME",
-        "SC3K_PERF",          "SC3K_PERMISSIVE",   "SC3K_START_W",         "SC3K_START_H",         "SC3K_DUMP_FRAMES",
-        "SC3K_DUMP_DIR",      "SC3K_FULLSCREEN",   "SC3K_SHARPNESS",       "SC3K_GPU_GLYPHS",      "SC3K_GPU_THREAD",
-        "SC3K_MODERN_CAMERA", "SC3K_CAMERA_SPEED", "SC3K_CAMERA_DRAG_DIV", "SC3K_CAMERA_DEADZONE", "SC3K_OVERSCROLL",
-        "SC3K_EDGE_SLIDE",    "SC3K_ARROWS_KEEP",  "SC3K_BIG_CITY",        "SC3K_MAP_SIZE",        "SC3K_SIM_SCROLL",
-        "SC3K_SIM_CLOCK_MS",  "SC3K_SIREN_FIX",    "SC3K_LV_FIX",          "SC3K_NO_CHURN",
+        "SC3K_PRESET",        "SC3K_POTATO",        "SC3K_SCALE_MODE",   "SC3K_RETINA_SCALE",    "SC3K_FPS_CAP",
+        "SC3K_HUD_SCALE",     "SC3K_SKIP_INTRO",    "SC3K_HEADLESS",     "SC3K_AUDIO",           "SC3K_AUDIO_VOLUME",
+        "SC3K_PERF",          "SC3K_PERMISSIVE",    "SC3K_START_W",      "SC3K_START_H",         "SC3K_DUMP_FRAMES",
+        "SC3K_DUMP_DIR",      "SC3K_FULLSCREEN",    "SC3K_SHARPNESS",    "SC3K_GPU_GLYPHS",      "SC3K_GPU_THREAD",
+        "SC3K_TICKER_SMOOTH", "SC3K_MODERN_CAMERA", "SC3K_CAMERA_SPEED", "SC3K_CAMERA_DRAG_DIV", "SC3K_CAMERA_DEADZONE",
+        "SC3K_OVERSCROLL",    "SC3K_EDGE_SLIDE",    "SC3K_ARROWS_KEEP",  "SC3K_BIG_CITY",        "SC3K_MAP_SIZE",
+        "SC3K_SIM_SCROLL",    "SC3K_SIM_CLOCK_MS",  "SC3K_SIREN_FIX",    "SC3K_LV_FIX",          "SC3K_NO_CHURN",
     };
     for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
         unsetenv(vars[i]);
@@ -58,6 +58,7 @@ static void check_defaults(void) {
     CHECK(c.fullscreen == 0, "default fullscreen 0");
     CHECK(nearf(c.sharpness, 0.55f), "default sharpness 0.55");
     CHECK(c.gpu_glyphs == 1 && c.gpu_thread == 1, "default gpu glyph/thread on");
+    CHECK(c.ticker_smooth == 0, "default ticker_smooth off (stock 2 px / 50 ms)");
     CHECK(c.modern_camera == 1, "default modern_camera 1");
     CHECK(nearf(c.camera_scroll_speed, 24.0f), "default scroll speed 24");
     CHECK(c.camera_drag_divisor == 3, "default drag divisor 3");
@@ -261,6 +262,7 @@ static void check_env_camera_mods(void) {
     setenv("SC3K_SHARPNESS", "0.9", 1);
     setenv("SC3K_GPU_GLYPHS", "0", 1);
     setenv("SC3K_GPU_THREAD", "0", 1);
+    setenv("SC3K_TICKER_SMOOTH", "1", 1);
     setenv("SC3K_MODERN_CAMERA", "0", 1);
     setenv("SC3K_CAMERA_SPEED", "41.5", 1);
     setenv("SC3K_CAMERA_DRAG_DIV", "7", 1);
@@ -279,6 +281,7 @@ static void check_env_camera_mods(void) {
     CHECK(c.fullscreen == 1, "SC3K_FULLSCREEN applied");
     CHECK(nearf(c.sharpness, 0.9f), "SC3K_SHARPNESS applied");
     CHECK(c.gpu_glyphs == 0 && c.gpu_thread == 0, "SC3K_GPU_GLYPHS/THREAD applied");
+    CHECK(c.ticker_smooth == 1, "SC3K_TICKER_SMOOTH applied");
     CHECK(c.modern_camera == 0, "SC3K_MODERN_CAMERA applied");
     CHECK(nearf(c.camera_scroll_speed, 41.5f), "SC3K_CAMERA_SPEED applied");
     CHECK(c.camera_drag_divisor == 7, "SC3K_CAMERA_DRAG_DIV applied");
@@ -403,6 +406,7 @@ static void check_ini_roundtrip(void) {
     c.sharpness = 0.35f;
     c.gpu_glyphs = 0;
     c.gpu_thread = 0;
+    c.ticker_smooth = 1;
     c.modern_camera = 0;
     c.camera_scroll_speed = 41.5f;
     c.camera_drag_divisor = 7;
@@ -437,6 +441,7 @@ static void check_ini_roundtrip(void) {
     CHECK(loaded.fullscreen == 1, "round-trip fullscreen");
     CHECK(nearf(loaded.sharpness, 0.35f), "round-trip sharpness");
     CHECK(loaded.gpu_glyphs == 0 && loaded.gpu_thread == 0, "round-trip gpu toggles");
+    CHECK(loaded.ticker_smooth == 1, "round-trip ticker_smooth");
     CHECK(loaded.modern_camera == 0, "round-trip modern_camera");
     CHECK(nearf(loaded.camera_scroll_speed, 41.5f), "round-trip scroll speed");
     CHECK(loaded.camera_drag_divisor == 7, "round-trip drag divisor");

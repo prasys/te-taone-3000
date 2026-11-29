@@ -573,6 +573,22 @@ static void test_sim(sc3k_config_t *cfg) {
     cfg->sim_siren_fix = 0;
     CHECK(sc3k_mod_siren_threshold() == 0x50u, "sirens stock 0x50");
     cfg->sim_siren_fix = 1;
+    const uint32_t tick = galloc(0x120);
+    MEM32(tick + 0x110) = 2u, MEM32(tick + 0x114) = 50u;
+    sc3k_mod_ticker_paint(tick);
+    CHECK(MEM32(tick + 0x110) == 2u && MEM32(tick + 0x114) == 50u, "ticker stock 2 px / 50 ms by default");
+    cfg->ticker_smooth = 1;
+    sc3k_mod_ticker_paint(tick);
+    CHECK(MEM32(tick + 0x110) == 1u && MEM32(tick + 0x114) == 0u, "smooth ticker: 1 px every paint");
+    cfg->ticker_smooth = 0;
+    sc3k_mod_ticker_paint(tick);
+    CHECK(MEM32(tick + 0x110) == 2u && MEM32(tick + 0x114) == 50u, "smooth off restores stock");
+    cfg->ticker_smooth = 1;
+    MEM32(tick + 0x110) = 3u;
+    sc3k_mod_ticker_paint(tick);
+    sc3k_mod_ticker_paint(0u);
+    CHECK(MEM32(tick + 0x110) == 3u && MEM32(tick + 0x114) == 50u, "non-stock ticker left alone");
+    cfg->ticker_smooth = 0;
     CHECK(sc3k_mod_dirt_depth(1023) == 9u && sc3k_mod_river_samples(0) == 0x1000u && sc3k_mod_river_shift(0) == 12u &&
               sc3k_mod_river_alloc_bytes(0) == 0x8000u,
           "1024 terrain: depth 9, 4096 river samples");
@@ -676,6 +692,43 @@ static void test_glyph_live_refresh(uint32_t font, uint32_t prim) {
           g_nglyphs);
 }
 
+static void fill16(uint32_t surf, int l, int t, int r, int b, uint32_t c) {
+    const uint32_t fx = galloc(100);
+    MEM32(fx) = 100, MEM32(fx + 80) = c;
+    method(surf, 5, 5, grect(l, t, r, b), 0u, 0u, 0x400u, fx);
+}
+
+/* The ticker scrolls its opaque strip with a colour-keyed self-BltFast: the records it scrolls over must go. */
+static void test_glyph_keyed_scroll(uint32_t dd, uint32_t font, uint32_t prim, uint32_t back) {
+    const uint32_t ck = galloc(8);
+    MEM32(ck) = 0xF81Fu, MEM32(ck + 4) = 0xF81Fu;
+    method(back, 29, 2, 8u, ck);
+    fill16(back, 0, 0, 640, 480, 0u);
+    const uint32_t dst = raster_of(back);
+    sc3k_glyphs_record_draw(font, dst, 300, 200, 'A');
+    for (int i = 0; i < 4; i++)
+        method(back, 7, 5, 0u, 200u, back, grect(2, 200, 400, 212), 1u);
+    method(prim, 5, 5, grect(0, 0, 640, 480), back, grect(0, 0, 640, 480), 0u, 0u);
+    CHECK(glyph_at(292, 200) && g_nglyphs == 1, "keyed self-scroll over opaque pixels moves A (%d glyphs)", g_nglyphs);
+
+    fill16(back, 500, 300, 600, 312, 0xF81Fu);
+    sc3k_glyphs_record_draw(font, dst, 100, 300, 'B');
+    method(back, 7, 5, 100u, 300u, back, grect(500, 300, 600, 312), 1u);
+    method(prim, 5, 5, grect(0, 0, 640, 480), back, grect(0, 0, 640, 480), 0u, 0u);
+    CHECK(glyph_at(100, 300) != NULL, "a keyed copy of key-coloured pixels leaves B visible");
+
+    /* The live ticker: a self-Blt keyed by DDBLT_KEYSRCOVERRIDE on a surface without a colour key of its own. */
+    const uint32_t strip = dd_surface(dd, 64, 14, 16, 0x40u), fx = galloc(100);
+    MEM32(fx) = 100, MEM32(fx + 92) = 0xF81Fu, MEM32(fx + 96) = 0xF81Fu;
+    fill16(strip, 0, 0, 64, 14, 0u);
+    sc3k_glyphs_record_draw(font, raster_of(strip), 40, 0, 'A');
+    for (int i = 0; i < 4; i++)
+        method(strip, 5, 5, grect(0, 0, 62, 14), strip, grect(2, 0, 64, 14), 0x10000u, fx);
+    method(prim, 5, 5, grect(0, 100, 64, 114), strip, grect(0, 0, 64, 14), 0u, 0u);
+    CHECK(glyph_at(32, 100) && !glyph_at(40, 100) && !glyph_at(34, 100), "override-keyed ticker scroll leaves one A");
+    fill16(back, 0, 0, 640, 480, 0u);
+}
+
 static void test_glyphs(void) {
     section("GPU glyphs: DrawGlyph records follow Blts to the primary");
     const uint32_t view = galloc(0x28);
@@ -740,6 +793,7 @@ static void test_glyphs(void) {
     method(prim, 5, 5, grect(0, 0, 640, 480), back, grect(0, 0, 640, 480), 0u, 0u);
     CHECK(g_nglyphs == 0, "an opaque fill drops what it covers (%d left)", g_nglyphs);
     test_glyph_live_refresh(font, prim);
+    test_glyph_keyed_scroll(dd, font, prim, back);
 }
 
 /* ---- Modern Camera input ---- */

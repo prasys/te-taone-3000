@@ -618,6 +618,22 @@ uint32_t sc3k_mod_siren_threshold(void) {
     return 0;
 }
 
+/* cGZWinTextTicker::GZPaint (this = ticker + 4) steps +0x110 px once its timer passes +0x114 ms, then restarts the
+ * timer and drops the overshoot. Stock 2 px / 50 ms lands on every 3rd or 4th frame at 60 fps, so the ticker
+ * judders; smooth mode steps 1 px on every paint. Only the stock pair (or our own) is ever rewritten. */
+#define TICKER_STEP 0x110u
+#define TICKER_PERIOD 0x114u
+
+void sc3k_mod_ticker_paint(uint32_t ticker_va) {
+    if (!ticker_va || hle_vm_readable_bytes(ticker_va + TICKER_STEP) < 8u) return;
+    const uint32_t step = MEM32(ticker_va + TICKER_STEP), period = MEM32(ticker_va + TICKER_PERIOD);
+    const int smooth = cfg()->ticker_smooth;
+    if (smooth && step == 2u && period == 50u)
+        MEM32(ticker_va + TICKER_STEP) = 1u, MEM32(ticker_va + TICKER_PERIOD) = 0u;
+    else if (!smooth && step == 1u && period == 0u)
+        MEM32(ticker_va + TICKER_STEP) = 2u, MEM32(ticker_va + TICKER_PERIOD) = 50u;
+}
+
 uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count) {
     const uint32_t avg = count ? sum / count : 0;
     return cfg()->sim_lv_wrap_fix && avg > 255u ? 255u : avg;

@@ -49,6 +49,7 @@ int sc3k_mod_sim_run_while_scrolling(void);
 double sc3k_mod_sim_scroll_anim_rate(void);
 uint32_t sc3k_mod_sim_clock_ms(void);
 uint32_t sc3k_mod_siren_threshold(void);
+void sc3k_mod_ticker_paint(uint32_t ticker_va);
 uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count);
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);
 void sc3k_glyphs_capture_world_view(uint32_t iso_va);
@@ -224,6 +225,9 @@ def misc_hooks():
         ins('entry', 'svc.draw_glyph', 'GZServiceD.dll', 0x06E54,
             'sc3k_glyphs_record_draw(ecx, MEM32(esp + 4u), (int32_t)MEM32(esp + 8u), (int32_t)MEM32(esp + 12u), '
             'MEM32(esp + 16u));'),
+    ] + [
+        ins('entry', 'ticker.paint.%s' % m.split('.')[0].lower(), m, r, 'sc3k_mod_ticker_paint(ecx);')
+        for m, r in (('SC3U.exe', 0x446B2), ('GZWIND.DLL', 0x1D72B))
     ]
 
 

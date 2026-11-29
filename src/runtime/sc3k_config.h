@@ -50,6 +50,7 @@ typedef struct {
     float sharpness;
     int gpu_glyphs;
     int gpu_thread;
+    int ticker_smooth;
     int modern_camera;
     float camera_scroll_speed;
     int camera_drag_divisor;
