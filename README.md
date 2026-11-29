@@ -209,6 +209,8 @@ There's more about the packer in [`packaging/README.md`](packaging/README.md).
 
 I used AI tools to build this: OpenAI's Codex, Anthropic's Claude and Google's Antigravity. They did most of the heavy lifting on the decompilation and reverse-engineering work and on the individual coding tasks. My job was orchestrating them: deciding what to build, splitting the work up, reviewing what came back and making sure they kept to the project's constraints. That means no game files or translated game code in the repository, native Metal only, every game patch checked against the original bytes, and tests passing before anything is merged.
 
+None of it would exist without other people's open-source work. The projects listed under [Credits and license](#credits-and-license), and nanofives' sc3kre in particular, made it possible.
+
 ## Thank you, nanofives
 
 A big thank you to [nanofives](https://github.com/nanofives) for [sc3kre](https://github.com/nanofives/sc3kre), their reverse-engineering work and mods for SimCity 3000 Unlimited. Their notes, verified addresses and fixes gave this port its head start. Big Cities, the simulation fixes, the sprite loader and crash guards, Sandbox and Gentle, the pause and speed keys and autosave all build on what they worked out. sc3kre is MIT licensed, and the parts we adapted keep its notice.
