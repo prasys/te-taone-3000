@@ -19,6 +19,22 @@ snapshot of this repository (tracked files only, via `git archive HEAD`), so it 
 files and no lifted code, and it can be shared. The builder refuses to run with tracked local changes unless
 `--allow-dirty` is given, in which case it snapshots the working tree of tracked files.
 
+### Releases (CI)
+
+`.github/workflows/release.yml` builds the installer DMG on a GitHub `macos-15` (arm64) runner. It needs no
+game files: it installs the Homebrew tools, runs `audit_repo.py`, runs `tools/build_installer.sh` and checks
+the result (no Homebrew paths in any Mach-O, `codesign --verify --deep --strict`, `hdiutil verify`, the
+version in `Info.plist`, no `.exe`/`.dll`/lifted code inside). The version comes from the tag through
+`SC3K_VERSION` (`v0.1` and `v0.1.0` both give `0.1.0`); without it the script keeps `APP_VERSION+<commit>`.
+
+```sh
+git tag v0.1 && git push origin v0.1     # builds, then publishes a prerelease with the DMG and its .sha256
+```
+
+Release notes come from `.github/release-notes/<tag>.md` (fallback `generic.md`); `{{SHA256}}` and
+`{{VERSION}}` are filled in. Run the workflow by hand (Actions, Release installer, Run workflow) to get the
+DMG as an artifact; its `publish` input can also make a draft or prerelease.
+
 What goes inside `Contents/Resources/`:
 
 - `src/` — the repository snapshot. The installer copies it to

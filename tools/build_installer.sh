@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the shareable "Te Tāone 3000 Installer.app" and TeTaone3000-Installer.dmg.
 #
-#   tools/build_installer.sh [--allow-dirty] [--out DIR] [--no-dmg]
+#   [SC3K_VERSION=0.1.0] tools/build_installer.sh [--allow-dirty] [--out DIR] [--no-dmg]
 #
 # The installer bundle carries a clean snapshot of this repository (tracked files only) plus its own
 # copies of cmake, ninja, innoextract, SDL3 and the Python wheels, all rewritten to load from inside
@@ -71,9 +71,16 @@ if [[ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]]; then
     ((ALLOW_DIRTY)) || die "tracked files have uncommitted changes; commit them or pass --allow-dirty"
     log "working tree has tracked changes; snapshotting them (--allow-dirty)"
 fi
-APP_VERSION="$(sed -n 's/^APP_VERSION="\([^"]*\)"$/\1/p' "$ROOT/tools/package_app.sh")"
-[[ -n "$APP_VERSION" ]] || die "cannot read APP_VERSION from tools/package_app.sh"
-VERSION="$APP_VERSION+$COMMIT"
+if [[ -n "${SC3K_VERSION:-}" ]]; then
+    # Release builds (CI) take the version from the tag, e.g. SC3K_VERSION=0.1.0 for v0.1.0.
+    [[ "$SC3K_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}([-+.][0-9A-Za-z.]+)?$ ]] || die "SC3K_VERSION '$SC3K_VERSION' is not a version number"
+    APP_VERSION="$SC3K_VERSION"
+    VERSION="$APP_VERSION"
+else
+    APP_VERSION="$(sed -n 's/^APP_VERSION="\([^"]*\)"$/\1/p' "$ROOT/tools/package_app.sh")"
+    [[ -n "$APP_VERSION" ]] || die "cannot read APP_VERSION from tools/package_app.sh"
+    VERSION="$APP_VERSION+$COMMIT"
+fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK"
@@ -87,6 +94,11 @@ fi
 [[ -f "$SNAP/tools/package_app.sh" && -f "$SNAP/CMakeLists.txt" ]] || die "source snapshot is incomplete"
 if [[ -n "$(find "$SNAP" \( -name '*.exe' -o -name '*.dll' -o -name 'lifted_sources.cmake' \) -print -quit)" ]]; then
     die "the source snapshot contains game files or lifted code; refusing to build a shareable installer"
+fi
+if [[ -n "${SC3K_VERSION:-}" ]]; then
+    # The game app the installer builds reports the release version too.
+    sed -i '' "s/^APP_VERSION=\"[^\"]*\"$/APP_VERSION=\"$APP_VERSION\"/" "$SNAP/tools/package_app.sh"
+    grep -q "^APP_VERSION=\"$APP_VERSION\"$" "$SNAP/tools/package_app.sh" || die "could not stamp $APP_VERSION into package_app.sh"
 fi
 log "snapshot $VERSION from $SNAP"
 

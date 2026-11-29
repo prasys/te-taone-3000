@@ -1,0 +1,143 @@
+name: Release installer
+
+# Builds the shareable installer DMG. It never touches game files: the DMG holds only this repository's
+# source snapshot, the relocatable build tools and their licences. The end-to-end game build needs a
+# GOG installer and is tested by hand.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build (no leading v)
+        default: "0.1.0"
+        required: true
+      publish:
+        description: Also publish a GitHub release
+        type: choice
+        options: ["none", "draft", "prerelease"]
+        default: "none"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15 # Apple Silicon (arm64)
+    timeout-minutes: 45
+    permissions:
+      contents: write # create the release and upload assets
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Work out version and tag
+        id: ver
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$EVENT" == push ]]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="v${INPUT_VERSION#v}"
+          fi
+          version="${tag#v}"
+          # v0.1 means 0.1.0
+          [[ "$version" =~ ^[0-9]+\.[0-9]+$ ]] && version="$version.0"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.]+)?$ ]] || { echo "bad version: $version"; exit 1; }
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: Cache Homebrew downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: brew-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/release.yml') }}
+
+      - name: Install build tools
+        run: brew install cmake ninja sdl3 innoextract boost xz zstd
+
+      - name: Audit repository (no game files or lifted code)
+        run: python3 third_party/pcrecomp/tools/audit_repo.py .
+
+      - name: Build installer app and DMG
+        env:
+          SC3K_VERSION: ${{ steps.ver.outputs.version }}
+        run: bash tools/build_installer.sh
+
+      - name: Verify
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          app="dist/Te Tāone 3000 Installer.app"
+          dmg="dist/TeTaone3000-Installer.dmg"
+
+          bad=0
+          while IFS= read -r -d '' f; do
+            if file "$f" | grep -q 'Mach-O'; then
+              if otool -L "$f" | grep -E '/(opt/homebrew|usr/local)/'; then
+                echo "::error::$f references Homebrew or /usr/local"; bad=1
+              fi
+            fi
+          done < <(find "$app" -type f -print0)
+          [[ $bad == 0 ]]
+
+          codesign --verify --deep --strict --verbose=2 "$app"
+          hdiutil verify "$dmg"
+
+          got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          [[ "$got" == "$VERSION" ]] || { echo "::error::Info.plist version $got != $VERSION"; exit 1; }
+
+          # Belt and braces: no game files or lifted code inside the app.
+          if find "$app" \( -iname '*.exe' -o -iname '*.dll' -o -name 'lifted_sources.cmake' -o -iname '*.xa' \) -print -quit | grep -q .; then
+            echo "::error::game files or lifted code found in the installer"; exit 1
+          fi
+
+          (cd dist && shasum -a 256 TeTaone3000-Installer.dmg >TeTaone3000-Installer.dmg.sha256)
+          cat dist/TeTaone3000-Installer.dmg.sha256
+
+      - name: Prepare release notes
+        id: notes
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          src=".github/release-notes/$TAG.md"
+          if [[ ! -f "$src" ]]; then
+            src=".github/release-notes/generic.md"
+            [[ -f "$src" ]] || printf 'Te Tāone 3000 installer %s. See the README for how to use it.\n' "$VERSION" >"$src"
+          fi
+          sha="$(cut -d' ' -f1 dist/TeTaone3000-Installer.dmg.sha256)"
+          sed "s/{{SHA256}}/$sha/g; s/{{VERSION}}/$VERSION/g" "$src" >dist/release-notes.md
+          echo "body=dist/release-notes.md" >>"$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeTaone3000-Installer-${{ steps.ver.outputs.version }}
+          path: |
+            dist/TeTaone3000-Installer.dmg
+            dist/TeTaone3000-Installer.dmg.sha256
+            dist/release-notes.md
+          if-no-files-found: error
+
+      - name: Publish release
+        if: github.event_name == 'push' || inputs.publish != 'none'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Te Tāone 3000 ${{ steps.ver.outputs.tag }}
+          body_path: ${{ steps.notes.outputs.body }}
+          prerelease: ${{ github.event_name == 'push' || inputs.publish == 'prerelease' }}
+          draft: ${{ github.event_name != 'push' && inputs.publish == 'draft' }}
+          files: |
+            dist/TeTaone3000-Installer.dmg
+            dist/TeTaone3000-Installer.dmg.sha256
