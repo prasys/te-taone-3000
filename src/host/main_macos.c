@@ -4,6 +4,7 @@
 #define _DARWIN_C_SOURCE
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -315,6 +316,7 @@ void sc3k_host_set_default_cursor(void) {
 
 static sc3k_metal_presenter_t *g_presenter;
 static atomic_int g_quit_requests;
+static void refresh_fps_cap(void);
 
 static void update_drawable(void) {
     if (!g_main_win || !g_presenter) return;
@@ -324,11 +326,37 @@ static void update_drawable(void) {
     else
         SDL_GetWindowSizeInPixels(g_main_win, &w, &h);
     sc3k_metal_set_drawable_size(g_presenter, w, h);
+    refresh_fps_cap();
 }
 
 /* ------------------------------------------------------------ fullscreen, live settings, hotkeys */
 
 static atomic_int g_fullscreen;
+static int g_last_fps_request = INT_MIN, g_last_fps_cap = -1, g_last_refresh = -1;
+
+static void refresh_fps_cap(void) {
+    const sc3k_config_t *cfg = sc3k_config_global();
+    int refresh = 60;
+    if (g_main_win) {
+        SDL_DisplayID display = SDL_GetDisplayForWindow(g_main_win);
+        const SDL_DisplayMode *mode = display ? SDL_GetCurrentDisplayMode(display) : NULL;
+        if (mode && mode->refresh_rate > 0.0f) refresh = (int)(mode->refresh_rate + 0.5f);
+    }
+    int cap = sc3k_config_resolve_fps_cap(cfg->fps_cap, refresh);
+    if (cfg->fps_cap != g_last_fps_request || cap != g_last_fps_cap || refresh != g_last_refresh) {
+        char numeric[16];
+        const char *mode = sc3k_config_fps_cap_name(cfg->fps_cap);
+        if (!mode) {
+            snprintf(numeric, sizeof numeric, "%d", cfg->fps_cap);
+            mode = numeric;
+        }
+        fprintf(stderr, "[fps] cap %d (display %d Hz, mode %s)\n", cap, refresh, mode);
+        g_last_fps_request = cfg->fps_cap, g_last_fps_cap = cap, g_last_refresh = refresh;
+    }
+#ifndef SC3K_HOST_NO_MAIN
+    sc3k_ddraw_bridge_set_fps_cap(cap);
+#endif
+}
 
 static void drawable_changed(void) {
     update_drawable();
@@ -431,6 +459,9 @@ static void handle_event(const SDL_Event *ev) {
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         drawable_changed();
         break;
+    case SDL_EVENT_WINDOW_MOVED:
+        refresh_fps_cap();
+        break;
     case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
     case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
         atomic_store(&g_fullscreen, ev->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
@@ -509,8 +540,8 @@ static int apply_cli(sc3k_config_t *cfg, const cli_t *c) {
     if (c->headless) cfg->headless = 1;
     if (c->permissive) cfg->permissive = 1;
     if (c->fps) {
-        if (!parse_long(c->fps, 0, 1000, &v)) return fprintf(stderr, "[host] bad --fps-cap %s\n", c->fps), -1;
-        cfg->fps_cap = (int)v;
+        if (!sc3k_config_parse_fps_cap(c->fps, &cfg->fps_cap) || cfg->fps_cap > 1000)
+            return fprintf(stderr, "[host] bad --fps-cap %s (auto|display|0..1000)\n", c->fps), -1;
     }
     if (c->scale) {
         int m = sc3k_config_parse_scale_mode(c->scale);
@@ -556,6 +587,7 @@ void sc3k_glyphs_init(void) {}
 void sc3k_macos_ui_install(void) {}
 void sc3k_macos_ui_open_settings(void) {}
 void sc3k_macos_ui_sync(void) {}
+void sc3k_macos_ui_set_app_icon(void) {}
 #endif
 
 #ifndef SC3K_HOST_NO_MAIN
@@ -583,13 +615,14 @@ static uint32_t g_entry, g_exit_code;
 static Uint32 g_wake_event;
 
 static void usage(const char *argv0) {
-    fprintf(stderr,
-            "usage: %s [--game-dir DIR] [--user-dir DIR] [--manifest TSV] [--headless] [--potato]\n"
-            "          [--fps-cap N] [--scale-mode sharp|integer|nearest|linear|metalfx] [--sharpness 0..1]\n"
-            "          [--fullscreen|--windowed] [--map-size 256..1024] [--modern-camera|--no-modern-camera]\n"
-            "          [--no-gpu-glyphs] [--no-gpu-thread] [--dump-frames LIST] [--dump-dir DIR] [--permissive]\n"
-            "  Cmd+Return / Alt+Return / F11 toggle fullscreen; Cmd+, opens Settings.\n",
-            argv0);
+    fprintf(
+        stderr,
+        "usage: %s [--game-dir DIR] [--user-dir DIR] [--manifest TSV] [--headless] [--potato]\n"
+        "          [--fps-cap N|auto|display] [--scale-mode sharp|integer|nearest|linear|metalfx] [--sharpness 0..1]\n"
+        "          [--fullscreen|--windowed] [--map-size 256..1024] [--modern-camera|--no-modern-camera]\n"
+        "          [--no-gpu-glyphs] [--no-gpu-thread] [--dump-frames LIST] [--dump-dir DIR] [--permissive]\n"
+        "  Cmd+Return / Alt+Return / F11 toggle fullscreen; Cmd+, opens Settings.\n",
+        argv0);
 }
 
 static void register_win32hle(void) {
@@ -664,6 +697,7 @@ static int open_window(const sc3k_config_t *cfg) {
     sc3k_host_register_window(0, g_main_win);
     update_drawable();
     sc3k_macos_ui_install();
+    sc3k_macos_ui_set_app_icon();
     if (cfg->fullscreen) sc3k_host_set_fullscreen(1);
     return 0;
 }
@@ -682,8 +716,12 @@ int main(int argc, char **argv) {
     if (apply_cli(cfg, &cli) != 0) return 64;
     if (cfg->permissive) setenv("SC3K_PERMISSIVE", "1", 1);
     atomic_store(&g_headless, cfg->headless);
-    fprintf(stderr, "[host] game %s, user %s, %s, %d fps cap, %s\n", g_game_dir, g_user_dir,
-            cfg->headless ? "headless" : "windowed", cfg->fps_cap, sc3k_config_scale_mode_name(cfg->scale_mode));
+    fprintf(stderr, "[host] game %s, user %s, %s, fps cap mode %s, %s\n", g_game_dir, g_user_dir,
+            cfg->headless     ? "headless"
+            : cfg->fullscreen ? "fullscreen"
+                              : "windowed",
+            sc3k_config_fps_cap_name(cfg->fps_cap) ? sc3k_config_fps_cap_name(cfg->fps_cap) : "numeric",
+            sc3k_config_scale_mode_name(cfg->scale_mode));
 
     char manifest[PATH_MAX];
     if (!sc3k_host_find_manifest(cli.manifest, manifest, sizeof manifest)) {
@@ -700,6 +738,7 @@ int main(int argc, char **argv) {
     SDL_InitFlags init =
         SDL_INIT_EVENTS | (cfg->headless ? 0 : SDL_INIT_VIDEO) | (cfg->audio_enabled ? SDL_INIT_AUDIO : 0);
     if (!SDL_Init(init)) return fprintf(stderr, "[host] SDL_Init: %s\n", SDL_GetError()), 1;
+    if (cfg->headless) refresh_fps_cap();
     g_wake_event = SDL_RegisterEvents(1);
 
     hle_mem_init();

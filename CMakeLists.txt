@@ -162,5 +162,6 @@ if(EXISTS "${SC3K_LIFTED_DIR}/lifted_sources.cmake")
     endif()
     add_custom_command(TARGET TeTaone3000 POST_BUILD
         COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:TeTaone3000>"
-        COMMENT "Ad-hoc signing TeTaone3000.app")
+        COMMAND /bin/sh -c "\"${CMAKE_CURRENT_SOURCE_DIR}/tools/register_bundle.sh\" \"$<TARGET_BUNDLE_DIR:TeTaone3000>\""
+        COMMENT "Ad-hoc signing TeTaone3000.app and refreshing its LaunchServices record")
 endif()

@@ -43,6 +43,8 @@ void sc3k_host_apply_live_settings(void);
 void sc3k_macos_ui_install(void);
 void sc3k_macos_ui_open_settings(void);
 void sc3k_macos_ui_sync(void);
+/* AppKit leaves NSApp.applicationIconImage at its 128 px default, so the Dock is generic unless set. */
+void sc3k_macos_ui_set_app_icon(void);
 
 /* Audio mixer tick (optional lock-free feeder from guest thread) */
 void sc3k_audio_shutdown(void);

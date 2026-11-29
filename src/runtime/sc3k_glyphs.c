@@ -247,6 +247,13 @@ void sc3k_glyphs_on_primary_present(void) {
     pthread_mutex_unlock(&g_glyph_mx);
 }
 
+void sc3k_glyphs_capture_world_view(uint32_t iso_va) {
+    if (!iso_va || hle_vm_readable_bytes(iso_va) < 0x28u) return;
+    const uint32_t w = MEM32(iso_va + 0x20u), h = MEM32(iso_va + 0x24u);
+    if (!w || !h || w > 16384u || h > 16384u) return;
+    sc3k_ddraw_bridge_set_world_view((int)w, (int)h);
+}
+
 static void record_draw_locked(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch) {
     const uint32_t sub = MEM32(raster_va + 0x44u);
     const uint32_t surf = sub ? MEM32(sub + 4u) : 0;

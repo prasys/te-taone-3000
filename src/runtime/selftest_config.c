@@ -43,7 +43,7 @@ static void check_defaults(void) {
     sc3k_config_defaults(&c);
     CHECK(c.scale_mode == SC3K_SCALE_SHARP, "default scale_mode sharp");
     CHECK(c.retina_scale == SC3K_RETINA_AUTO, "default retina_scale auto");
-    CHECK(c.fps_cap == 60, "default fps_cap 60");
+    CHECK(c.fps_cap == SC3K_FPS_AUTO, "default fps_cap auto");
     CHECK(nearf(c.hud_scale, 0.0f), "default hud_scale 0 (auto)");
     CHECK(c.potato == 0, "default potato 0");
     CHECK(c.skip_intro == 1, "default skip_intro 1");
@@ -69,7 +69,7 @@ static void check_defaults(void) {
     CHECK(c.sim_clock_ms == 50, "default sim clock 50ms");
     CHECK(c.sim_siren_fix == 1 && c.sim_lv_wrap_fix == 1, "default sim fixes on");
     CHECK(c.sim_no_churn == 0, "default sim_no_churn 0");
-    CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_BALANCED, "defaults detect BALANCED");
+    CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_CUSTOM, "auto fps means default is CUSTOM");
 }
 
 static void check_presets(void) {
@@ -166,6 +166,21 @@ static void check_snap(void) {
     CHECK(sc3k_config_snap_map_size(-5) == 256, "snap negative -> 256");
 }
 
+static void check_fps_caps(void) {
+    int cap = 0;
+    CHECK(sc3k_config_parse_fps_cap("auto", &cap) && cap == SC3K_FPS_AUTO, "parse fps auto");
+    CHECK(sc3k_config_parse_fps_cap("DISPLAY", &cap) && cap == SC3K_FPS_DISPLAY, "parse fps display");
+    CHECK(sc3k_config_parse_fps_cap("50", &cap) && cap == 50, "parse numeric fps cap");
+    CHECK(!sc3k_config_parse_fps_cap("fast", &cap), "reject invalid fps mode");
+    CHECK(sc3k_config_resolve_fps_cap(SC3K_FPS_AUTO, 100) == 50, "auto 100Hz resolves to 50fps");
+    CHECK(sc3k_config_resolve_fps_cap(SC3K_FPS_AUTO, 120) == 60, "auto 120Hz resolves to 60fps");
+    CHECK(sc3k_config_resolve_fps_cap(SC3K_FPS_AUTO, 144) == 48, "auto 144Hz resolves to 48fps");
+    CHECK(sc3k_config_resolve_fps_cap(SC3K_FPS_AUTO, 60) == 60, "auto 60Hz resolves to 60fps");
+    CHECK(sc3k_config_resolve_fps_cap(SC3K_FPS_AUTO, 75) == 25, "auto 75Hz uses largest integer divisor");
+    CHECK(sc3k_config_resolve_fps_cap(SC3K_FPS_DISPLAY, 100) == 100, "display mode follows 100Hz");
+    CHECK(sc3k_config_resolve_fps_cap(45, 100) == 45, "numeric mode stays unchanged");
+}
+
 static void check_env(void) {
     sc3k_config_t c;
     clear_env();
@@ -205,6 +220,13 @@ static void check_env(void) {
     CHECK(!strcmp(c.dump_frames, "1-3"), "SC3K_DUMP_FRAMES applied");
     CHECK(!strcmp(c.dump_dir, "/tmp/sc3k-frames"), "SC3K_DUMP_DIR applied");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_CUSTOM, "overridden potato detects CUSTOM");
+
+    setenv("SC3K_FPS_CAP", "auto", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.fps_cap == SC3K_FPS_AUTO, "SC3K_FPS_CAP=auto applied");
+    setenv("SC3K_FPS_CAP", "display", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.fps_cap == SC3K_FPS_DISPLAY, "SC3K_FPS_CAP=display applied");
 
     clear_env();
     sc3k_config_defaults(&c);
@@ -367,6 +389,7 @@ static void check_ini_roundtrip(void) {
     CHECK(sc3k_config_load(&c, dir) == 1, "missing ini returns 1");
 
     sc3k_config_apply_preset(&c, SC3K_PRESET_QUALITY);
+    c.fps_cap = SC3K_FPS_DISPLAY;
     c.hud_scale = 1.25f;
     c.skip_intro = 0;
     c.headless = 1;
@@ -403,7 +426,7 @@ static void check_ini_roundtrip(void) {
     CHECK(sc3k_config_load(&loaded, dir) == 0, "load ini succeeds");
     CHECK(loaded.scale_mode == SC3K_SCALE_METALFX, "round-trip scale_mode");
     CHECK(loaded.retina_scale == SC3K_RETINA_2X, "round-trip retina_scale");
-    CHECK(loaded.fps_cap == 60, "round-trip fps_cap");
+    CHECK(loaded.fps_cap == SC3K_FPS_DISPLAY, "round-trip display fps mode");
     CHECK(nearf(loaded.hud_scale, 1.25f), "round-trip hud_scale");
     CHECK(loaded.start_w == 1280 && loaded.start_h == 720, "round-trip window size");
     CHECK(loaded.skip_intro == 0 && loaded.headless == 1, "round-trip runtime toggles");
@@ -480,6 +503,7 @@ int main(void) {
     check_defaults();
     check_presets();
     check_names();
+    check_fps_caps();
     check_scale_modes();
     check_snap();
     check_env();
@@ -490,7 +514,7 @@ int main(void) {
     sc3k_config_t *global = sc3k_config_global();
     CHECK(global != NULL, "global config available");
     CHECK(global == sc3k_config_global(), "global config is a singleton");
-    CHECK(global->fps_cap == 60, "global config starts at defaults");
+    CHECK(global->fps_cap == SC3K_FPS_AUTO, "global config starts at auto fps default");
 
     printf("selftest_config: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

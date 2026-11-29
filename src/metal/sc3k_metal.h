@@ -36,6 +36,7 @@ void sc3k_metal_destroy(sc3k_metal_presenter_t *p);
 void sc3k_metal_set_scale_mode(sc3k_metal_presenter_t *p, sc3k_scale_mode_t mode);
 void sc3k_metal_set_sharpness(sc3k_metal_presenter_t *p, float sharpness);
 void sc3k_metal_set_drawable_size(sc3k_metal_presenter_t *p, int width_px, int height_px);
+void sc3k_metal_set_world_view(sc3k_metal_presenter_t *p, int width_px, int height_px);
 void sc3k_metal_set_palette(sc3k_metal_presenter_t *p, const uint32_t *xrgb256);
 void sc3k_metal_get_viewport(sc3k_metal_presenter_t *p, int *vx, int *vy, int *vw, int *vh);
 int sc3k_metal_register_font_sheet(sc3k_metal_presenter_t *p, uint32_t font_id, const uint8_t *pixels_8bit, int w,
@@ -63,6 +64,8 @@ void sc3k_ddraw_bridge_notify_resize(void);
 void sc3k_ddraw_bridge_register_font(uint32_t font_id, const uint8_t *px8, int w, int h, int pitch, uint8_t key_idx,
                                      int is_aa);
 void sc3k_ddraw_bridge_set_glyphs(const sc3k_gpu_glyph_t *glyphs, int count);
+void sc3k_ddraw_bridge_set_world_view(int width_px, int height_px);
+void sc3k_ddraw_bridge_set_fps_cap(int cap);
 
 #ifdef __cplusplus
 }

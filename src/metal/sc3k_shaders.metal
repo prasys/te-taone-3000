@@ -68,6 +68,7 @@ struct sc3k_present_params {
     float2 dst_size;
     float sharpness;
     uint mode;
+    uint ui_mask;
 };
 
 constant uint kModeNearest = 0u;
@@ -106,7 +107,13 @@ static inline float3 cas(texture2d<float> tex, sampler lin, float2 uv, constant 
 
 fragment float4 sc3k_present_fs(sc3k_vout in [[stage_in]], constant sc3k_present_params &p [[buffer(0)]],
                                 texture2d<float> tex [[texture(0)]], sampler nearest [[sampler(0)]],
-                                sampler lin [[sampler(1)]]) {
+                                sampler lin [[sampler(1)]], texture2d<uint> ui_mask [[texture(2)]],
+                                texture2d<float> original [[texture(3)]]) {
+    if (p.mode == kModeMetalFX && p.ui_mask != 0u) {
+        uint2 xy = min(uint2(in.uv * float2(ui_mask.get_width(), ui_mask.get_height())),
+                       uint2(ui_mask.get_width() - 1u, ui_mask.get_height() - 1u));
+        if (ui_mask.read(xy).r != 0u) return float4(original.sample(nearest, in.uv).rgb, 1.0f);
+    }
     if (p.mode == kModeNearest || p.mode == kModeInteger) return float4(tex.sample(nearest, in.uv).rgb, 1.0f);
     if (p.mode == kModeLinear || (p.mode == kModeMetalFX && p.sharpness <= 0.0f))
         return float4(tex.sample(lin, in.uv).rgb, 1.0f);

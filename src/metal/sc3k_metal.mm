@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mach-o/dyld.h>
 #include <mutex>
@@ -18,6 +19,12 @@
 namespace {
 
 constexpr int kMaxDim = 16384;
+// These 1024x768 guest-layout anchors scale with the game surface, independent of drawable/Retina size.
+constexpr int kMinimapW1024 = 160;
+constexpr int kMinimapH768 = 164;
+constexpr int kPanelW = 96;
+constexpr int kStatusHSmall = 56;
+constexpr int kStatusHLarge = 63;
 constexpr MTLPixelFormat kTargetFormat = MTLPixelFormatBGRA8Unorm;
 constexpr MTLPixelFormat kDecodedFormat = MTLPixelFormatRGBA8Unorm;
 
@@ -30,11 +37,13 @@ struct DecodeParams {
 };
 
 /* Layouts mirror sc3k_present_params / sc3k_glyph_params in sc3k_shaders.metal. */
-struct PresentParams {
+struct alignas(8) PresentParams {
     float src_size[2];
     float dst_size[2];
     float sharpness;
     uint32_t mode;
+    uint32_t ui_mask;
+    uint32_t pad;
 };
 
 struct GlyphParams {
@@ -116,16 +125,16 @@ struct sc3k_metal_presenter {
     id<MTLComputePipelineState> decode[4];
     id<MTLRenderPipelineState> present, glyph_pso;
     id<MTLSamplerState> nearest, linear;
-    id<MTLTexture> src[kRing];
-    id<MTLTexture> decoded, target, fx_out;
+    id<MTLTexture> src[kRing], ui_mask[kRing];
+    id<MTLTexture> decoded, target, presented, fx_out;
     id<MTLBuffer> glyph_buf[kRing];
     id<MTLFXSpatialScaler> fx;
     dispatch_semaphore_t inflight_sem;
     CAMetalLayer *layer;
     MTLStorageMode cpu_storage;
     sc3k_pixel_fmt_t fmt;
-    int headless, has_frame, fx_supported, slot;
-    int src_w, src_h, fx_w, fx_h;
+    int headless, has_frame, fx_supported, metalfx_ui_nearest, capture_presented, slot;
+    int src_w, src_h, fx_w, fx_h, world_w, world_h;
     uint32_t last_frame_seq, pal_gen, decoded_pal_gen;
     uint32_t pal[256];
     char name[128];
@@ -233,7 +242,12 @@ sc3k_metal_presenter_t *sc3k_metal_create(void *ca_metal_layer_or_null, int head
         p->inflight_sem = dispatch_semaphore_create(kRing);
         p->layer = headless ? nil : (__bridge CAMetalLayer *)ca_metal_layer_or_null;
         p->headless = p->layer == nil;
+        if (p->layer) p->layer.displaySyncEnabled = YES;
         p->mode = scale_mode;
+        const char *metalfx_ui = getenv("SC3K_METALFX_UI");
+        p->metalfx_ui_nearest = metalfx_ui && strcmp(metalfx_ui, "nearest") == 0;
+        const char *capture_presented = getenv("SC3K_DUMP_PRESENTED");
+        p->capture_presented = capture_presented && strcmp(capture_presented, "1") == 0;
         p->sharpness = 0.5f;
         p->cpu_storage = p->dev.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
         snprintf(p->name, sizeof p->name, "%s", p->dev.name.UTF8String);
@@ -305,6 +319,13 @@ void sc3k_metal_set_drawable_size(sc3k_metal_presenter_t *p, int width_px, int h
     if (p->layer) p->layer.drawableSize = CGSizeMake(width_px, height_px);
 }
 
+void sc3k_metal_set_world_view(sc3k_metal_presenter_t *p, int width_px, int height_px) {
+    if (!p || width_px <= 0 || height_px <= 0) return;
+    std::lock_guard<std::mutex> g(p->mx);
+    p->world_w = std::clamp(width_px, 1, kMaxDim);
+    p->world_h = std::clamp(height_px, 1, kMaxDim);
+}
+
 void sc3k_metal_set_palette(sc3k_metal_presenter_t *p, const uint32_t *xrgb256) {
     if (!p || !xrgb256) return;
     std::lock_guard<std::mutex> g(p->mx);
@@ -334,6 +355,13 @@ static id<MTLTexture> make_texture(sc3k_metal_presenter_t *p, MTLPixelFormat f, 
     d.usage = usage;
     d.storageMode = storage;
     return [p->dev newTextureWithDescriptor:d];
+}
+
+static void set_mask_rect(std::vector<uint8_t> *mask, int w, int h, int x0, int y0, int x1, int y1) {
+    x0 = std::clamp(x0, 0, w), x1 = std::clamp(x1, 0, w);
+    y0 = std::clamp(y0, 0, h), y1 = std::clamp(y1, 0, h);
+    for (int y = y0; y < y1; y++)
+        memset(mask->data() + (size_t)y * (size_t)w + (size_t)x0, 1, (size_t)(x1 - x0));
 }
 
 int sc3k_metal_register_font_sheet(sc3k_metal_presenter_t *p, uint32_t font_id, const uint8_t *pixels_8bit, int w,
@@ -373,7 +401,8 @@ static int ensure_source(sc3k_metal_presenter_t *p, int w, int h, sc3k_pixel_fmt
     bool ok = true;
     for (int i = 0; i < kRing; i++) {
         p->src[i] = make_texture(p, source_format(fmt), w, h, MTLTextureUsageShaderRead, p->cpu_storage);
-        ok = ok && p->src[i];
+        p->ui_mask[i] = make_texture(p, MTLPixelFormatR8Uint, w, h, MTLTextureUsageShaderRead, p->cpu_storage);
+        ok = ok && p->src[i] && p->ui_mask[i];
     }
     p->decoded = make_texture(p, kDecodedFormat, w, h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                               MTLStorageModePrivate);
@@ -444,16 +473,32 @@ struct FrameState {
     Viewport vp;
     std::vector<id<MTLTexture>> batch_tex;
     std::vector<int> batch_start, batch_count;
+    std::vector<uint8_t> ui_mask;
 };
 
 /* Snapshots settings and copies the glyph overlay into this slot's buffer, one batch per font sheet. */
 static FrameState frame_state(sc3k_metal_presenter_t *p, int dw, int dh) {
     std::lock_guard<std::mutex> g(p->mx);
     FrameState fs;
-    fs.mode = p->mode;
+    fs.mode = p->mode == SC3K_SCALE_METALFX && p->metalfx_ui_nearest ? SC3K_SCALE_NEAREST : p->mode;
     fs.sharpness = p->sharpness;
-    fs.vp = layout(p->mode, p->src_w, p->src_h, dw, dh);
+    fs.vp = layout(fs.mode, p->src_w, p->src_h, dw, dh);
     if (dw == p->draw_w && dh == p->draw_h) p->vp = fs.vp;
+    if (fs.mode == SC3K_SCALE_METALFX) {
+        fs.ui_mask.assign((size_t)p->src_w * (size_t)p->src_h, 0);
+        const int status_h = p->src_w > 800 ? kStatusHLarge : kStatusHSmall;
+        const int world_w = p->world_w > 0 ? std::min(p->world_w, p->src_w) : std::max(1, p->src_w - kPanelW);
+        const int world_h =
+            p->world_h > 0 ? std::min(p->world_h, p->src_h - status_h) : std::max(1, p->src_h - status_h);
+        const int minimap_x = std::max(0, p->src_w - p->src_w * kMinimapW1024 / 1024);
+        const int minimap_y = std::max(0, p->src_h - p->src_h * kMinimapH768 / 768);
+        set_mask_rect(&fs.ui_mask, p->src_w, p->src_h, world_w, 0, p->src_w, p->src_h);
+        set_mask_rect(&fs.ui_mask, p->src_w, p->src_h, 0, world_h, p->src_w, p->src_h);
+        set_mask_rect(&fs.ui_mask, p->src_w, p->src_h, minimap_x, minimap_y, p->src_w, p->src_h);
+        for (const sc3k_gpu_glyph_t &glyph : p->glyphs)
+            set_mask_rect(&fs.ui_mask, p->src_w, p->src_h, (int)glyph.src_x - 1, (int)glyph.src_y - 1,
+                          (int)glyph.src_x + glyph.src_w + 1, (int)glyph.src_y + glyph.src_h + 1);
+    }
     auto *dst = (sc3k_gpu_glyph_t *)p->glyph_buf[p->slot].contents;
     int n = 0;
     for (size_t i = 0; i < p->glyphs.size();) {
@@ -477,6 +522,11 @@ static FrameState frame_state(sc3k_metal_presenter_t *p, int dw, int dh) {
 
 static void encode_present(sc3k_metal_presenter_t *p, id<MTLCommandBuffer> cb, id<MTLTexture> dst) {
     FrameState fs = frame_state(p, (int)dst.width, (int)dst.height);
+    if (!fs.ui_mask.empty())
+        [p->ui_mask[p->slot] replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)p->src_w, (NSUInteger)p->src_h)
+                               mipmapLevel:0
+                                 withBytes:fs.ui_mask.data()
+                               bytesPerRow:(NSUInteger)p->src_w];
     const Viewport &vp = fs.vp;
     id<MTLTexture> scaled = encode_metalfx(p, cb, fs.mode, vp);
     id<MTLTexture> tex = scaled ? scaled : p->decoded;
@@ -488,10 +538,16 @@ static void encode_present(sc3k_metal_presenter_t *p, id<MTLCommandBuffer> cb, i
     id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
     [re setRenderPipelineState:p->present];
     [re setViewport:(MTLViewport){(double)vp.x, (double)vp.y, (double)vp.w, (double)vp.h, 0.0, 1.0}];
-    PresentParams prm = {
-        {(float)tex.width, (float)tex.height}, {(float)vp.w, (float)vp.h}, fs.sharpness, (uint32_t)fs.mode};
+    PresentParams prm = {{(float)tex.width, (float)tex.height},
+                         {(float)vp.w, (float)vp.h},
+                         fs.sharpness,
+                         (uint32_t)fs.mode,
+                         scaled ? 1u : 0u,
+                         0u};
     [re setFragmentBytes:&prm length:sizeof prm atIndex:0];
     [re setFragmentTexture:tex atIndex:0];
+    [re setFragmentTexture:p->ui_mask[p->slot] atIndex:2];
+    [re setFragmentTexture:p->decoded atIndex:3];
     [re setFragmentSamplerState:p->nearest atIndex:0];
     [re setFragmentSamplerState:p->linear atIndex:1];
     [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -519,6 +575,30 @@ static void encode_present(sc3k_metal_presenter_t *p, id<MTLCommandBuffer> cb, i
         }
     }
     [re endEncoding];
+    if (!p->headless && p->capture_presented) {
+        if (!p->presented || p->presented.width != dst.width || p->presented.height != dst.height) {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kTargetFormat
+                                                                                         width:dst.width
+                                                                                        height:dst.height
+                                                                                     mipmapped:NO];
+            d.storageMode = MTLStorageModeShared;
+            d.usage = MTLTextureUsageUnknown;
+            p->presented = [p->dev newTextureWithDescriptor:d];
+        }
+        if (p->presented) {
+            id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+            [be copyFromTexture:dst
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(dst.width, dst.height, 1)
+                        toTexture:p->presented
+                 destinationSlice:0
+                 destinationLevel:0
+                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [be endEncoding];
+        }
+    }
 }
 
 /* Each ring slot has its own source texture, so the CPU never overwrites rows a queued frame still reads. Only
@@ -585,7 +665,9 @@ int sc3k_metal_readback_rgba8(sc3k_metal_presenter_t *p, uint8_t *out_rgba, int 
     @autoreleasepool {
         std::lock_guard<std::mutex> frame(p->present_mx);
         wait_idle(p);
-        id<MTLTexture> t = p->headless ? p->target : (p->has_frame ? p->decoded : nil);
+        id<MTLTexture> t =
+            p->headless ? p->target
+                        : (p->capture_presented && p->presented ? p->presented : (p->has_frame ? p->decoded : nil));
         if (!t) return -1;
         int w = (int)t.width, h = (int)t.height;
         if (out_w) *out_w = w;

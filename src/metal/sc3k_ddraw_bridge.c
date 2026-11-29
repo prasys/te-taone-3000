@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,7 @@ static struct {
     uint8_t *staging;
     size_t cap;
     int w, h, pitch, bpp;
+    int world_w, world_h;
     sc3k_pixel_fmt_t fmt;
     uint32_t pal[256];
     frame_t slot[RING];
@@ -52,6 +54,8 @@ static struct {
     double snap_ms;
     sc3k_gpu_glyph_t glyphs[SC3K_MAX_GPU_GLYPHS];
     int nglyphs;
+    sc3k_gpu_glyph_t pending_glyphs[SC3K_MAX_GPU_GLYPHS];
+    int pending_nglyphs;
     uint32_t glyph_gen, shown_glyph_gen;
     font_t fonts[MAX_FONTS];
     int nfonts, fonts_pending;
@@ -64,6 +68,8 @@ static struct {
           .ready = 1,
           .rd = 2,
           .dirty_y0 = -1};
+
+static atomic_int g_fps_cap = 60;
 
 static struct {
     pthread_mutex_t mx;
@@ -105,7 +111,7 @@ static int fmt_of_bpp(int bpp, sc3k_pixel_fmt_t *out) {
 /* SC3U has no limiter and scrolls a fixed 32 px per frame, so pacing the primary's updates is
  * what keeps camera speed sane. The machine is released while asleep so cGZThread workers run. */
 static void pace(void) {
-    int cap = sc3k_config_global()->fps_cap;
+    int cap = atomic_load(&g_fps_cap);
     if (cap <= 0) return;
     uint64_t interval = 1000000000ull / (uint64_t)cap, now = now_ns();
     if (g_br.next_ns > now) {
@@ -180,7 +186,19 @@ static void snapshot(void) {
         }
         if (memcmp(pal, g_br.pal, sizeof pal) != 0) memcpy(g_br.pal, pal, sizeof pal), g_br.pal_dirty = 1;
     }
-    if (y0 >= 0 || g_br.full || g_br.pal_dirty) publish(need);
+    if (g_br.pending_nglyphs != g_br.nglyphs ||
+        (g_br.pending_nglyphs &&
+         memcmp(g_br.pending_glyphs, g_br.glyphs, (size_t)g_br.pending_nglyphs * sizeof *g_br.glyphs) != 0)) {
+        if (g_br.pending_nglyphs)
+            memcpy(g_br.glyphs, g_br.pending_glyphs, (size_t)g_br.pending_nglyphs * sizeof *g_br.glyphs);
+        g_br.nglyphs = g_br.pending_nglyphs;
+        g_br.glyph_gen++;
+        g_br.repaint = 1;
+    }
+    if (y0 >= 0 || g_br.full || g_br.pal_dirty)
+        publish(need);
+    else if (g_br.repaint)
+        pthread_cond_signal(&g_br.cv);
     g_br.snap_ms += (double)(now_ns() - t0) / 1e6;
 out:
     pthread_mutex_unlock(&g_br.mx);
@@ -218,9 +236,12 @@ static void dump_frame(sc3k_metal_presenter_t *p, uint64_t idx) {
     const sc3k_config_t *cfg = sc3k_config_global();
     if (!cfg->dump_frames[0] || !sc3k_config_should_dump_frame(cfg, idx)) return;
     const char *dir = cfg->dump_dir[0] ? cfg->dump_dir : ".";
+    const char *presented = getenv("SC3K_DUMP_PRESENTED");
+    int dump_presented = presented && strcmp(presented, "1") == 0;
     char path[512];
     mkdir(dir, 0755);
-    snprintf(path, sizeof path, "%s/frame_%05llu.ppm", dir, (unsigned long long)idx);
+    snprintf(path, sizeof path, "%s/%s%05llu.ppm", dir, dump_presented ? "presented_" : "frame_",
+             (unsigned long long)idx);
     if (sc3k_metal_dump_ppm(p, path) != 0) fprintf(stderr, "[ddraw] dump %s failed\n", path);
 }
 
@@ -240,6 +261,7 @@ static void flush_fonts(sc3k_metal_presenter_t *p) {
 static int present_once(void) {
     sc3k_metal_presenter_t *p = g_br.pres;
     if (!p) return -1;
+    if (g_br.world_w > 0 && g_br.world_h > 0) sc3k_metal_set_world_view(p, g_br.world_w, g_br.world_h);
     if (g_br.fonts_pending) flush_fonts(p);
     if (g_br.glyph_gen != g_br.shown_glyph_gen) {
         sc3k_metal_set_glyph_overlay(p, g_br.glyphs, g_br.nglyphs);
@@ -276,6 +298,9 @@ static int present_once(void) {
     int w = f->w, h = f->h, bpp = f->bpp;
     pthread_mutex_unlock(&g_br.mx);
     if (rc >= 0) {
+        if (sc3k_config_global()->perf_hud)
+            fprintf(stderr, "[PRESENT] frame=%llu submit_ns=%llu interval_ms=%.3f\n", (unsigned long long)idx,
+                    (unsigned long long)t1, frame_ms);
         sc3k_perf_record_frame(frame_ms, upload_ms, (double)(t1 - t0) / 1e6, w, h, bpp, dirty);
         dump_frame(p, idx);
     }
@@ -366,13 +391,27 @@ void sc3k_ddraw_bridge_set_glyphs(const sc3k_gpu_glyph_t *glyphs, int count) {
     if (!glyphs || count < 0) count = 0;
     if (count > SC3K_MAX_GPU_GLYPHS) count = SC3K_MAX_GPU_GLYPHS;
     pthread_mutex_lock(&g_br.mx);
-    if (count != g_br.nglyphs || (count && memcmp(g_br.glyphs, glyphs, (size_t)count * sizeof *glyphs) != 0)) {
-        if (count) memcpy(g_br.glyphs, glyphs, (size_t)count * sizeof *glyphs);
-        g_br.nglyphs = count;
-        g_br.glyph_gen++;
+    if (count != g_br.pending_nglyphs ||
+        (count && memcmp(g_br.pending_glyphs, glyphs, (size_t)count * sizeof *glyphs) != 0)) {
+        if (count) memcpy(g_br.pending_glyphs, glyphs, (size_t)count * sizeof *glyphs);
+        g_br.pending_nglyphs = count;
+    }
+    pthread_mutex_unlock(&g_br.mx);
+}
+
+void sc3k_ddraw_bridge_set_world_view(int width_px, int height_px) {
+    if (width_px <= 0 || height_px <= 0 || width_px > 16384 || height_px > 16384) return;
+    pthread_mutex_lock(&g_br.mx);
+    if (g_br.world_w != width_px || g_br.world_h != height_px) {
+        g_br.world_w = width_px, g_br.world_h = height_px;
+        g_br.repaint = 1;
         pthread_cond_signal(&g_br.cv);
     }
     pthread_mutex_unlock(&g_br.mx);
+}
+
+void sc3k_ddraw_bridge_set_fps_cap(int cap) {
+    atomic_store(&g_fps_cap, cap < 0 ? 0 : cap);
 }
 
 static double ema(double prev, double v, uint64_t n) {

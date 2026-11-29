@@ -17,6 +17,8 @@ Native Apple Silicon (`arm64` macOS + **Metal** + **SDL3**) static recompilation
 
 - **Presenter:** a dedicated GPU thread (`sc3k-gpu`) presents from a mailbox triple buffer through a 3-slot `dispatch_semaphore_t` ring; `--no-gpu-thread` presents from the main loop instead.
 - **Scaling (`SC3K_SCALE_MODE`, menu bar or Settings):** `sharp` (default: Sharp-Bilinear + CAS), `integer`, `nearest`, `linear`, `metalfx` (`MTLFXSpatialScaler`).
+- **MetalFX UI split:** the scaler reconstructs the city view; the right tool panel, minimap, status bar, and tracked glyph rectangles composite from the original frame with nearest sampling. The retail 1024×768 HUD anchors scale with the guest surface, not the drawable size.
+- **MetalFX fallback:** `SC3K_METALFX_UI=nearest` bypasses the scaler for the whole frame and uses nearest sampling, keeping baked text crisp at the cost of MetalFX city upscaling.
 - **Text:** the game's `.fbf` glyphs are re-rendered by an instanced Metal glyph pass at drawable resolution (`--no-gpu-glyphs` to disable); the layer is tagged `kCGColorSpaceSRGB` so ColorSync maps output to the display.
 - **Fullscreen:** native Spaces fullscreen with `Cmd+Return`, `Alt+Return`, or `F11` (no display mode switch).
 - **Settings:** native macOS menu bar and a `Cmd+,` Settings panel; changes apply live and persist to `sc3k_native_settings.ini` in the user dir.

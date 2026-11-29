@@ -9,6 +9,8 @@ extern "C" {
 
 #define SC3K_CONFIG_FILE "sc3k_native_settings.ini"
 
+enum { SC3K_FPS_AUTO = -1, SC3K_FPS_DISPLAY = -2 };
+
 typedef enum {
     SC3K_PRESET_CUSTOM = 0,
     SC3K_PRESET_POTATO,
@@ -75,6 +77,9 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir);
 void sc3k_config_apply_env(sc3k_config_t *cfg);
 sc3k_config_t *sc3k_config_global(void);
 int sc3k_config_snap_map_size(int size);
+int sc3k_config_parse_fps_cap(const char *s, int *out);
+const char *sc3k_config_fps_cap_name(int fps_cap);
+int sc3k_config_resolve_fps_cap(int fps_cap, int display_refresh);
 
 const char *sc3k_config_preset_name(sc3k_preset_t p);
 int sc3k_config_parse_preset(const char *s);

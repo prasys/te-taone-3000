@@ -51,6 +51,7 @@ uint32_t sc3k_mod_sim_clock_ms(void);
 uint32_t sc3k_mod_siren_threshold(void);
 uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count);
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);
+void sc3k_glyphs_capture_world_view(uint32_t iso_va);
 static inline uint32_t sc3k_gridb_clamp(uint32_t v, uint32_t dim) {
     return (int32_t)v > (int32_t)dim - 1 ? dim - 1u : v;
 }
@@ -210,6 +211,7 @@ def spr_hooks():
     ]
     hs += [sub('spr.sim.anim_rate.%x' % r, m, r, ('fp_push(0.0);', 'fp_push(sc3k_mod_sim_scroll_anim_rate());'))
            for r in (0x43DE7, 0x43F60, 0x44003)]
+    hs.append(ins('entry', 'spr.view.world_rect', m, 0x0DB86, 'sc3k_glyphs_capture_world_view(ecx);'))
     return hs
 
 
@@ -334,8 +336,17 @@ def shard_of(out, mod, va, kind):
 
 
 def add_prelude(lines):
-    if any(marker(PRELUDE_ID) in l for l in lines):
-        return 0
+    for i, line in enumerate(lines):
+        if marker(PRELUDE_ID) in line:
+            end = next((j for j in range(i + 1, len(lines)) if 'sc3k-hook:prelude-end' in lines[j]), None)
+            if end is None:
+                raise HookError('hook prelude has no end marker')
+            current = lines[i : end + 1]
+            updated = PRELUDE.rstrip('\n').split('\n')
+            if current == updated:
+                return 0
+            lines[i : end + 1] = updated
+            return 1
     for i, l in enumerate(lines):
         if l.strip() == '#include "recomp_funcs.h"':
             lines[i + 1:i + 1] = PRELUDE.rstrip('\n').split('\n')

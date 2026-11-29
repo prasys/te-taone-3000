@@ -29,8 +29,17 @@ constexpr Choice kScaleChoices[] = {{"Sharp (Recommended)", SC3K_SCALE_SHARP},
 constexpr Choice kPresetChoices[] = {
     {"Potato", SC3K_PRESET_POTATO}, {"Balanced", SC3K_PRESET_BALANCED}, {"Quality", SC3K_PRESET_QUALITY}};
 constexpr Choice kRetinaChoices[] = {{"Auto", SC3K_RETINA_AUTO}, {"1x", SC3K_RETINA_1X}, {"2x", SC3K_RETINA_2X}};
-constexpr Choice kFpsChoices[] = {{"30", 30}, {"45", 45},   {"60", 60},   {"75", 75},
-                                  {"90", 90}, {"120", 120}, {"144", 144}, {"240", 240}};
+constexpr Choice kFpsChoices[] = {{"Auto (match display)", SC3K_FPS_AUTO},
+                                  {"Display refresh", SC3K_FPS_DISPLAY},
+                                  {"30", 30},
+                                  {"45", 45},
+                                  {"50", 50},
+                                  {"60", 60},
+                                  {"75", 75},
+                                  {"90", 90},
+                                  {"120", 120},
+                                  {"144", 144},
+                                  {"240", 240}};
 constexpr Choice kMapChoices[] = {{"256 (stock)", 256}, {"512", 512}, {"640", 640},
                                   {"768", 768},         {"896", 896}, {"1024", 1024}};
 
@@ -129,6 +138,7 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     _scale = [self popup:kScaleChoices count:std::size(kScaleChoices) action:@selector(changed:)];
     _retina = [self popup:kRetinaChoices count:std::size(kRetinaChoices) action:@selector(changed:)];
     _fps = [self popup:kFpsChoices count:std::size(kFpsChoices) action:@selector(changed:)];
+    _fps.toolTip = @"Display refresh can increase camera speed: SC3U moves 32 pixels per frame.";
     _mapSize = [self popup:kMapChoices count:std::size(kMapChoices) action:@selector(changed:)];
     _sharpness = [self slider:0 max:1 label:&_sharpnessLbl];
     _volume = [self slider:0 max:1 label:&_volumeLbl];
@@ -473,6 +483,43 @@ static void on_main(void (^block)(void)) {
 
 static bool ui_available() {
     return NSApp != nil && !sc3k_host_is_headless();
+}
+
+/* mainBundle covers both bundle and raw-binary launches; the ../Resources hop covers a bare executable. */
+static NSImage *bundle_app_icon(NSString *__strong *source) {
+    NSBundle *bundle = [NSBundle mainBundle];
+    NSArray<NSString *> *candidates = @[
+        [bundle pathForResource:@"TeTaone3000" ofType:@"icns"] ?: @"",
+        [bundle.bundlePath stringByAppendingPathComponent:@"Contents/Resources/TeTaone3000.icns"],
+        [bundle.bundlePath stringByAppendingPathComponent:@"../Resources/TeTaone3000.icns"],
+    ];
+    for (NSString *path in candidates) {
+        if (path.length == 0) continue;
+        NSImage *icon = [[NSImage alloc] initWithContentsOfFile:path];
+        if (icon) {
+            *source = path;
+            return icon;
+        }
+    }
+    return nil;
+}
+
+void sc3k_macos_ui_set_app_icon(void) {
+    if (!ui_available()) return;
+    on_main(^{
+      @autoreleasepool {
+          NSString *path = nil;
+          NSImage *icon = bundle_app_icon(&path);
+          if (!icon) {
+              fprintf(stderr, "[ui] no TeTaone3000.icns in the bundle; the Dock keeps the generic icon\n");
+              return;
+          }
+          NSApp.applicationIconImage = icon;
+          NSSize size = icon.size;
+          fprintf(stderr, "[ui] app icon %.0fx%.0f (%ld representations) from %s\n", size.width, size.height,
+                  (long)icon.representations.count, path.UTF8String);
+      }
+    });
 }
 
 void sc3k_macos_ui_install(void) {

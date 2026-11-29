@@ -62,9 +62,13 @@ void sc3k_ddraw_bridge_register_font(uint32_t font_id, const uint8_t *px8, int w
 
 static sc3k_gpu_glyph_t g_glyphs[SC3K_MAX_GPU_GLYPHS];
 static int g_nglyphs, g_glyph_pushes;
+static int g_world_w, g_world_h;
 void sc3k_ddraw_bridge_set_glyphs(const sc3k_gpu_glyph_t *glyphs, int count) {
     memcpy(g_glyphs, glyphs, (size_t)count * sizeof *glyphs);
     g_nglyphs = count, g_glyph_pushes++;
+}
+void sc3k_ddraw_bridge_set_world_view(int width, int height) {
+    g_world_w = width, g_world_h = height;
 }
 
 /* ---- fake lifted functions (thiscall, callee pops) ---- */
@@ -629,6 +633,14 @@ static const sc3k_gpu_glyph_t *glyph_at(int x, int y) {
     return NULL;
 }
 
+/* Stands in for the bridge's snapshot: the glyph list it sees must match the pixels just written. */
+static int g_hook_glyph_x, g_hook_saw;
+static void note_primary_glyph(void) {
+    if (g_hook_saw) return;
+    g_hook_saw = g_hook_glyph_x >= 0 ? glyph_at(g_hook_glyph_x, 40) != NULL : g_nglyphs == 0;
+    g_hook_saw = g_hook_saw ? 1 : -1;
+}
+
 static void *present_from_host(void *arg) {
     const int rounds = *(const int *)arg;
     for (int i = 0; i < rounds; i++)
@@ -666,6 +678,14 @@ static void test_glyph_live_refresh(uint32_t font, uint32_t prim) {
 
 static void test_glyphs(void) {
     section("GPU glyphs: DrawGlyph records follow Blts to the primary");
+    const uint32_t view = galloc(0x28);
+    MEM32(view + 0x20) = 704, MEM32(view + 0x24) = 544;
+    sc3k_glyphs_capture_world_view(view);
+    CHECK(g_world_w == 704 && g_world_h == 544, "SIMSPR view dimensions forwarded to Metal (%d x %d)", g_world_w,
+          g_world_h);
+    MEM32(view + 0x20) = 20000;
+    sc3k_glyphs_capture_world_view(view);
+    CHECK(g_world_w == 704 && g_world_h == 544, "invalid SIMSPR dimensions ignored");
     const uint32_t out = galloc(4);
     CHECK(api("ddraw.dll", "DirectDrawCreate", 3, 0u, out, 0u) == 0, "DirectDrawCreate");
     const uint32_t dd = MEM32(out);
@@ -700,6 +720,16 @@ static void test_glyphs(void) {
     const sc3k_gpu_glyph_t *b = glyph_at(48, 40);
     CHECK(b && b->atlas_x == 8 && !glyph_at(50, 40), "ticker self-scroll moved B to x 48");
 
+    void (*const prev_hook)(void) = hle_dd_primary_hook;
+    hle_dd_primary_hook = note_primary_glyph;
+    g_hook_glyph_x = 46, g_hook_saw = 0;
+    method(prim, 7, 5, 0u, 40u, prim, grect(2, 40, 100, 52), 0u);
+    CHECK(g_hook_saw == 1, "the frame snapshot of a primary scroll already carries the moved glyph");
+    g_hook_glyph_x = -1, g_hook_saw = 0;
+    method(prim, 5, 5, grect(0, 0, 640, 480), 0u, 0u, 0x400u, galloc(100));
+    CHECK(g_hook_saw == 1, "the frame snapshot of a primary fill already lacks the covered glyph");
+    hle_dd_primary_hook = prev_hook;
+
     const uint32_t fx = galloc(100);
     MEM32(fx) = 100, MEM32(fx + 80) = 0x1234;
     method(back, 5, 5, grect(48, 30, 52, 60), 0u, 0u, 0x400u, fx);
@@ -726,8 +756,19 @@ static void pump(void) {
     api("user32.dll", "GetAsyncKeyState", 1, 0u);
 }
 
+/* Longer than sc3k_input.c's PAN_MS_MAX: a sideways pan must be over by then. */
+#define PAN_MS_LIMIT 200
+
+/* One guest frame: drain the queue, then let PeekMessage's empty pass run the input pump hook. */
+static void guest_frame(void) {
+    static uint32_t msg;
+    if (!msg) msg = galloc(0x40);
+    while (api("user32.dll", "PeekMessageA", 5, msg, 0u, 0u, 0u, 1u)) {
+    }
+}
+
 static void test_input(sc3k_config_t *cfg) {
-    section("Modern Camera: WASD/QE, M3 drag, smooth wheel zoom, viewport mouse mapping");
+    section("Modern Camera: WASD/QE, M3 drag, smooth wheel zoom, sideways pan, viewport mouse mapping");
     sc3k_input_register();
     set_focus(0);
     MEM32(MEM32(MEM32(0x00670000u + 0x6CDB8u) + 0x30) + 0x2C) = galloc(0x120);
@@ -781,6 +822,112 @@ static void test_input(sc3k_config_t *cfg) {
     pump();
     CHECK((hle_input_vk(0x6D) & 1u) != t1, "a notch and a half down = zoom-out tap");
 
+    const uint8_t z0 = hle_input_vk(0x6B) & 1u, z1 = hle_input_vk(0x6D) & 1u;
+    memset(&m, 0, sizeof m);
+    m.type = SDL_EVENT_MOUSE_WHEEL, m.wheel.x = 0.4f;
+    for (int i = 0; i < 3; i++)
+        sc3k_input_handle_sdl_event(&m);
+    CHECK(!(hle_input_vk(0x27) & 0x80), "a sideways notch holds no arrow before the frame that drains it");
+    guest_frame();
+    CHECK(api("user32.dll", "GetAsyncKeyState", 1, 0x27u) & 0x8000u,
+          "the camera polls Right down after a sideways notch");
+    guest_frame();
+    guest_frame();
+    CHECK(hle_input_vk(0x27) & 0x80, "the pan is still held two frames later, so the view moves while it lasts");
+    SDL_Delay(PAN_MS_LIMIT);
+    guest_frame();
+    CHECK(!(hle_input_vk(0x27) & 0x80), "the pan releases itself once its time is up");
+
+    m.wheel.x = -1.0f;
+    sc3k_input_handle_sdl_event(&m);
+    guest_frame();
+    CHECK((hle_input_vk(0x25) & 0x80) && !(hle_input_vk(0x27) & 0x80), "a notch left holds Left and drops Right");
+    m.wheel.x = -1.0f, m.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+    sc3k_input_handle_sdl_event(&m);
+    guest_frame();
+    CHECK((hle_input_vk(0x27) & 0x80) && !(hle_input_vk(0x25) & 0x80), "a flipped notch holds Right instead");
+
+    /* a live swipe must keep the arrow down on every frame, not blink it per notch */
+    int held = 0;
+    for (int i = 0; i < 12; i++) {
+        m.wheel.direction = SDL_MOUSEWHEEL_NORMAL, m.wheel.x = 0.1f;
+        sc3k_input_handle_sdl_event(&m);
+        guest_frame();
+        if (api("user32.dll", "GetAsyncKeyState", 1, 0x27u) & 0x8000u) held++;
+    }
+    CHECK(held == 12, "a swipe holds Right across every one of 12 frames (%d)", held);
+    SDL_Delay(PAN_MS_LIMIT);
+    guest_frame();
+    CHECK(!(hle_input_vk(0x27) & 0x80), "the swipe ends: Right is up again once its time is up");
+    CHECK((hle_input_vk(0x6B) & 1u) == z0 && (hle_input_vk(0x6D) & 1u) == z1, "sideways scroll never zooms");
+
+    /* the hold never lifts an arrow the user is holding */
+    e = key_ev(SDL_SCANCODE_RIGHT, 1);
+    sc3k_input_handle_sdl_event(&e);
+    pump();
+    CHECK(hle_input_vk(0x27) & 0x80, "the user's Right is down");
+    m.wheel.x = -1.0f;
+    sc3k_input_handle_sdl_event(&m);
+    guest_frame();
+    CHECK((hle_input_vk(0x25) & 0x80) && (hle_input_vk(0x27) & 0x80), "a left pan holds Left beside the user's Right");
+    SDL_Delay(PAN_MS_LIMIT);
+    guest_frame();
+    CHECK(hle_input_vk(0x27) & 0x80, "an expired left pan leaves the user's Right held");
+    CHECK(!(hle_input_vk(0x25) & 0x80), "and its own Left still ends");
+    e = key_ev(SDL_SCANCODE_RIGHT, 0);
+    sc3k_input_handle_sdl_event(&e);
+    pump();
+    CHECK(!(hle_input_vk(0x27) & 0x80), "Right is up on the user's own release");
+
+    /* A and D alias Left and Right: a wheel pan must never press over them nor lift them. */
+    e = key_ev(SDL_SCANCODE_A, 1);
+    sc3k_input_handle_sdl_event(&e);
+    guest_frame();
+    guest_frame();
+    CHECK(api("user32.dll", "GetAsyncKeyState", 1, 0x25u) & 0x8000u, "A stays VK_LEFT down across frames");
+    m.wheel.x = -1.0f;
+    sc3k_input_handle_sdl_event(&m); /* a left pan shares A's arrow */
+    guest_frame();
+    CHECK(hle_input_vk(0x25) & 0x80, "a left pan beside A keeps Left down");
+    SDL_Delay(PAN_MS_LIMIT);
+    guest_frame();
+    CHECK(api("user32.dll", "GetAsyncKeyState", 1, 0x25u) & 0x8000u, "the pan ending does not lift A's Left");
+    e = key_ev(SDL_SCANCODE_A, 0);
+    sc3k_input_handle_sdl_event(&e);
+    guest_frame();
+    CHECK(!(hle_input_vk(0x25) & 0x80), "A's own release ends Left");
+
+    e = key_ev(SDL_SCANCODE_D, 1);
+    sc3k_input_handle_sdl_event(&e);
+    guest_frame();
+    m.wheel.x = 1.0f;
+    sc3k_input_handle_sdl_event(&m); /* a right pan shares D's arrow */
+    guest_frame();
+    SDL_Delay(PAN_MS_LIMIT);
+    guest_frame();
+    CHECK(api("user32.dll", "GetAsyncKeyState", 1, 0x27u) & 0x8000u, "D's Right survives its own pan ending");
+    CHECK(!(hle_input_vk(0x25) & 0x80), "and no Left arrow is left behind");
+    e = key_ev(SDL_SCANCODE_D, 0);
+    sc3k_input_handle_sdl_event(&e);
+    guest_frame();
+    CHECK(!(hle_input_vk(0x27) & 0x80), "D's own release ends Right");
+
+    /* a pan the other way presses its own arrow and leaves A alone */
+    e = key_ev(SDL_SCANCODE_A, 1);
+    sc3k_input_handle_sdl_event(&e);
+    guest_frame();
+    m.wheel.x = 1.0f;
+    sc3k_input_handle_sdl_event(&m);
+    guest_frame();
+    CHECK((hle_input_vk(0x25) & 0x80) && (hle_input_vk(0x27) & 0x80), "A's Left holds while a right pan presses Right");
+    SDL_Delay(PAN_MS_LIMIT);
+    guest_frame();
+    CHECK((hle_input_vk(0x25) & 0x80) && !(hle_input_vk(0x27) & 0x80), "the right pan ends and A's Left remains");
+    e = key_ev(SDL_SCANCODE_A, 0);
+    sc3k_input_handle_sdl_event(&e);
+    guest_frame();
+    CHECK(!(hle_input_vk(0x25) & 0x80), "A's release still ends Left after the pan");
+
     SDL_Window *win = SDL_CreateWindow("selftest_mods", 1000, 800, 0);
     CHECK(win != NULL, "SDL window: %s", SDL_GetError());
     if (win) {
@@ -808,6 +955,15 @@ static void test_input(sc3k_config_t *cfg) {
         CHECK(x == gw / 2 && y == gh / 2, "no viewport: aspect-fit fallback (%d, %d)", x, y);
         SDL_DestroyWindow(win);
     }
+    memset(&m, 0, sizeof m);
+    m.type = SDL_EVENT_MOUSE_WHEEL, m.wheel.x = 2.0f;
+    sc3k_input_handle_sdl_event(&m);
+    guest_frame();
+    CHECK(hle_input_vk(0x27) & 0x80, "a sideways notch holds Right before an edit box takes focus");
+    set_focus(1);
+    guest_frame();
+    CHECK(!(hle_input_vk(0x27) & 0x80), "typing in an edit box drops the sideways pan");
+    set_focus(0);
     cfg->modern_camera = 0;
     e = key_ev(SDL_SCANCODE_W, 1);
     sc3k_input_handle_sdl_event(&e);
@@ -816,6 +972,13 @@ static void test_input(sc3k_config_t *cfg) {
     e = key_ev(SDL_SCANCODE_W, 0);
     sc3k_input_handle_sdl_event(&e);
     pump();
+    /* queued while the camera was on, drained while it is off: the guest must ignore it */
+    cfg->modern_camera = 1;
+    m.wheel.x = 2.0f;
+    sc3k_input_handle_sdl_event(&m);
+    cfg->modern_camera = 0;
+    guest_frame();
+    CHECK(!(hle_input_vk(0x27) & 0x80), "Modern Camera off: a queued sideways notch holds no arrow");
     cfg->modern_camera = 1;
 }
 
@@ -833,13 +996,20 @@ static void send_wheel(float y) {
     sc3k_input_handle_sdl_event(&e);
 }
 
+static void send_wheel_x(float x) {
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = SDL_EVENT_MOUSE_WHEEL, e.wheel.x = x;
+    sc3k_input_handle_sdl_event(&e);
+}
+
 static void send_key(SDL_Scancode sc, int down) {
     SDL_Event e = key_ev(sc, down);
     sc3k_input_handle_sdl_event(&e);
 }
 
 static void test_focus_loss(void) {
-    section("Focus loss releases held keys, the M3 drag and the wheel fraction");
+    section("Focus loss releases held keys, the M3 drag and the wheel fractions");
     set_focus(0);
     SDL_Event m;
     memset(&m, 0, sizeof m);
@@ -863,6 +1033,26 @@ static void test_focus_loss(void) {
     send_wheel(0.5f);
     pump();
     CHECK((hle_input_vk(0x6B) & 1u) != t0, "a fresh full notch still zooms");
+    send_wheel_x(1.0f);
+    guest_frame();
+    CHECK(hle_input_vk(0x27) & 0x80, "a sideways notch holds Right");
+    send_ev(SDL_EVENT_WINDOW_FOCUS_LOST);
+    pump();
+    CHECK(!(hle_input_vk(0x27) & 0x80), "focus loss drops the sideways pan and the frames it owed");
+    send_wheel_x(0.9f);
+    send_ev(SDL_EVENT_WINDOW_FOCUS_LOST);
+    send_wheel_x(0.2f);
+    guest_frame();
+    /* a notch would pan for PAN_MS_MAX's best part; the dropped fraction leaves only the short swipe tail */
+    SDL_Delay(50);
+    guest_frame();
+    CHECK(!(hle_input_vk(0x27) & 0x80), "the 0.9 sideways fraction was dropped: 0.2 more is no notch");
+    send_wheel_x(1.0f);
+    guest_frame();
+    CHECK(hle_input_vk(0x27) & 0x80, "a fresh full sideways notch still pans");
+    SDL_Delay(PAN_MS_LIMIT);
+    guest_frame();
+    CHECK(!(hle_input_vk(0x27) & 0x80), "and the fresh pan ends on its own");
     send_key(SDL_SCANCODE_W, 0);
     send_key(SDL_SCANCODE_LEFT, 0);
     m.type = SDL_EVENT_MOUSE_BUTTON_UP;

@@ -92,6 +92,7 @@ void sc3k_mods_apply_config(const sc3k_config_t *c) {
 
 void sc3k_mods_init(void) {
     g_inited = 1;
+    sc3k_glyphs_init();
     sc3k_mods_apply_config(cfg());
 }
 

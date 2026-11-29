@@ -15,6 +15,7 @@ enum {
     EV_KEY,
     EV_CAMKEY,
     EV_TAP,
+    EV_PAN,
     EV_MOUSE,
     EV_WHEEL,
     EV_QUIT,
@@ -33,6 +34,13 @@ static const cam_key_t k_cam_keys[] = {
 #define CAM_KEYS ((int)(sizeof k_cam_keys / sizeof k_cam_keys[0]))
 #define VK_ADD_KEY 0x6Bu
 #define VK_SUBTRACT_KEY 0x6Du
+#define VK_LEFT_KEY 0x25u
+#define VK_RIGHT_KEY 0x27u
+/* The camera pans from the arrows' polled state and never sees a key tap, so sideways scroll holds one for a
+ * moment: a notch is a short pan and any movement keeps a live swipe fed. */
+#define PAN_MS_PER_NOTCH 50
+#define PAN_MS_TAIL 30
+#define PAN_MS_MAX 150
 
 #define EVQ_CAP 512
 
@@ -306,7 +314,7 @@ static int cam_key_index(SDL_Scancode sc) {
 }
 
 static int g_m3_dragging;
-static float g_wheel_acc;
+static float g_wheel_acc, g_wheel_acc_x;
 static int g_last_gx, g_last_gy;
 
 void sc3k_input_handle_sdl_event(const void *sdl_event) {
@@ -358,12 +366,12 @@ void sc3k_input_handle_sdl_event(const void *sdl_event) {
         break;
     }
     case SDL_EVENT_MOUSE_WHEEL: {
-        float y = ev->wheel.y;
-        if (ev->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) y = -y;
+        float x = ev->wheel.x, y = ev->wheel.y;
+        if (ev->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) x = -x, y = -y;
         int delta = (int)(y * 120.0f);
         if (delta) q_push_ev(EV_WHEEL, delta, 0, 0);
         if (!modern_camera()) {
-            g_wheel_acc = 0.0f;
+            g_wheel_acc = g_wheel_acc_x = 0.0f;
             break;
         }
         /* trackpads send fractions: integrate them so each whole notch is one zoom step */
@@ -374,13 +382,19 @@ void sc3k_input_handle_sdl_event(const void *sdl_event) {
             q_push_ev(EV_TAP, 0x4E, 0, VK_ADD_KEY);
         for (int k = 0; k > steps; k--)
             q_push_ev(EV_TAP, 0x4A, 0, VK_SUBTRACT_KEY);
+        /* The view pans from the arrows' polled state, so sideways scroll feeds a held arrow instead of a tap:
+         * whole notches buy time, and any movement keeps a live swipe's arrow down. */
+        g_wheel_acc_x += x;
+        const int steps_x = (int)g_wheel_acc_x;
+        g_wheel_acc_x -= (float)steps_x;
+        if (x != 0.0f) q_push_ev(EV_PAN, steps_x, x > 0.0f ? 1 : -1, 0);
         break;
     }
-    /* releases never arrive once the window loses focus, so drop every held key, button and wheel fraction */
+    /* releases never arrive once the window loses focus, so drop every held key, button and both wheel fractions */
     case SDL_EVENT_WINDOW_FOCUS_LOST:
     case SDL_EVENT_WINDOW_MINIMIZED:
     case SDL_EVENT_WINDOW_HIDDEN:
-        g_wheel_acc = 0.0f;
+        g_wheel_acc = g_wheel_acc_x = 0.0f;
         if (g_m3_dragging) {
             g_m3_dragging = 0;
             q_push_ev(EV_MOUSE, g_last_gx, g_last_gy, 0x0205u);
@@ -396,6 +410,49 @@ void sc3k_input_handle_sdl_event(const void *sdl_event) {
 static uint32_t g_cam_sent[CAM_KEYS];
 /* Guest thread: scan code | 0x10000 of every plain key held down (bit 16 keeps scan 0 distinguishable). */
 static uint32_t g_key_down_scan[256];
+/* Guest thread: the arrow sideways scroll is holding (+1 Right, -1 Left), the tick it ends at, and, when the
+ * pan itself pressed it, the k_pan_keys index it owns so only that press is released. */
+static int g_pan_dir;
+static uint64_t g_pan_until;
+static int g_pan_held = -1;
+
+static const struct {
+    int dir;
+    uint32_t vk, scan;
+} k_pan_keys[] = {{-1, VK_LEFT_KEY, 0x4B}, {1, VK_RIGHT_KEY, 0x4D}};
+
+/* A plain arrow or the A/D that aliases it owns its key: the pan must neither press over it nor lift it. */
+static int arrow_owned_elsewhere(uint32_t vk) {
+    if (g_key_down_scan[vk]) return 1;
+    for (int i = 0; i < CAM_KEYS; i++)
+        if (g_cam_sent[i] == vk) return 1;
+    return 0;
+}
+
+static void pan_hold(void) {
+    if (g_pan_dir && g_pan_until <= SDL_GetTicks()) g_pan_dir = 0;
+    const int want = g_pan_dir > 0 ? 1 : g_pan_dir < 0 ? 0 : -1;
+    if (g_pan_held >= 0 && g_pan_held != want) {
+        const uint32_t vk = k_pan_keys[g_pan_held].vk;
+        if (!arrow_owned_elsewhere(vk)) hle_input_key(0, vk, k_pan_keys[g_pan_held].scan);
+        g_pan_held = -1;
+    }
+    /* pressing an arrow a held key already owns would make its release ours */
+    if (want >= 0 && g_pan_held < 0 && !(hle_input_vk(k_pan_keys[want].vk) & 0x80)) {
+        hle_input_key(1, k_pan_keys[want].vk, k_pan_keys[want].scan);
+        g_pan_held = want;
+    }
+}
+
+static void pan_feed(int dir, int notches) {
+    const uint64_t now = SDL_GetTicks();
+    if (dir != g_pan_dir) g_pan_until = now; /* the other way starts from now, not from the old hold */
+    g_pan_dir = dir;
+    if (notches < 0) notches = -notches;
+    uint64_t until = now + PAN_MS_TAIL + (uint64_t)notches * PAN_MS_PER_NOTCH;
+    if (until > now + PAN_MS_MAX) until = now + PAN_MS_MAX;
+    if (until > g_pan_until) g_pan_until = until;
+}
 
 static void release_cam_keys(void) {
     for (int i = 0; i < CAM_KEYS; i++)
@@ -446,7 +503,10 @@ static void flush_guest_input(void) {
     pthread_mutex_unlock(&g_in_mx);
 
     const int camera = modern_camera() && !sc3k_mods_text_field_focused();
-    if (!camera) release_cam_keys();
+    if (!camera) {
+        release_cam_keys();
+        g_pan_dir = 0;
+    }
     for (int i = 0; i < n; i++) {
         switch (local[i].kind) {
         case EV_KEY:
@@ -461,6 +521,10 @@ static void flush_guest_input(void) {
             hle_input_key(1, local[i].u, (uint32_t)local[i].a);
             hle_input_key(0, local[i].u, (uint32_t)local[i].a);
             break;
+        case EV_PAN:
+            if (!camera) break;
+            pan_feed(local[i].b, local[i].a);
+            break;
         case EV_MOUSE:
             hle_input_mouse(local[i].u, local[i].a, local[i].b);
             break;
@@ -471,12 +535,14 @@ static void flush_guest_input(void) {
             hle_post_message(0, 0x0012u, 0, 0);
             break;
         case EV_RESET:
+            g_pan_dir = 0;
             release_all_keys();
             break;
         default:
             break;
         }
     }
+    pan_hold();
 }
 
 static recomp_func_t orig_GetKeyState, orig_GetAsyncKeyState, orig_GetCursorPos;

@@ -13,6 +13,7 @@ void sc3k_mods_apply_config(const sc3k_config_t *cfg);
 int sc3k_mods_text_field_focused(void);
 void sc3k_glyphs_init(void);
 void sc3k_glyphs_on_primary_present(void);
+void sc3k_glyphs_capture_world_view(uint32_t iso_va);
 
 /* Big Cities (512-1024) lifted hooks */
 uint32_t sc3k_mod_dirt_depth(uint32_t cur_n);

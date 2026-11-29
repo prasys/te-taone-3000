@@ -473,6 +473,9 @@ static void test_cli(void) {
     CHECK(cli(&cfg, "--sharpness", "nan", NULL) == -1, "--sharpness nan");
     CHECK(cli(&cfg, "--map-size", "9000", NULL) == -1 && cli(&cfg, "--map-size", "5x", NULL) == -1, "bad --map-size");
     CHECK(cli(&cfg, "--fps-cap", "-1", NULL) == -1, "bad --fps-cap");
+    CHECK(cli(&cfg, "--fps-cap", "auto", NULL) == 1 && cfg.fps_cap == SC3K_FPS_AUTO, "--fps-cap auto");
+    CHECK(cli(&cfg, "--fps-cap", "display", NULL) == 1 && cfg.fps_cap == SC3K_FPS_DISPLAY, "--fps-cap display");
+    CHECK(cli(&cfg, "--fps-cap", "50", NULL) == 1 && cfg.fps_cap == 50, "numeric --fps-cap remains supported");
     CHECK(cli(&cfg, "--bogus", NULL, NULL) == -1 && cli(&cfg, "--help", NULL, NULL) == 0, "unknown option / --help");
 }
 

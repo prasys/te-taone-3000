@@ -1,10 +1,12 @@
 #import <Foundation/Foundation.h>
 
 #include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <vector>
@@ -209,11 +211,14 @@ static void test_scaling(void) {
     sc3k_metal_set_drawable_size(p, 4, 2);
     sc3k_metal_upload_and_present(p, c565, 4, 2, 8, SC3K_FMT_RGB565, 3, 0, 0, 0, 0);
     check_ref(readback(p), 1, "MetalFX at 1:1 falls back to an exact copy");
-    std::vector<uint16_t> flat(64 * 32, 0x07E0);
-    sc3k_metal_set_drawable_size(p, 128, 64);
-    CHECK(sc3k_metal_upload_and_present(p, flat.data(), 64, 32, 128, SC3K_FMT_RGB565, 4, 0, 0, 0, 0) == 0, "fx up");
+    std::vector<uint16_t> flat(64 * 64, 0x07E0);
+    for (int y = 36; y < 64; y++)
+        for (int x = 0; x < 64; x++)
+            flat[(size_t)y * 64 + (size_t)x] = x < 32 ? 0x0000 : 0xFFFF;
+    sc3k_metal_set_drawable_size(p, 128, 128);
+    CHECK(sc3k_metal_upload_and_present(p, flat.data(), 64, 64, 128, SC3K_FMT_RGB565, 4, 0, 0, 0, 0) == 0, "fx up");
     img = readback(p);
-    CHECK(img.w == 128 && img.h == 64, "MetalFX output size");
+    CHECK(img.w == 128 && img.h == 128, "MetalFX output size");
     int greenish = 0;
     for (int y = 8; y < 56; y++)
         for (int x = 8; x < 120; x++) {
@@ -222,6 +227,132 @@ static void test_scaling(void) {
         }
     CHECK(greenish == 112 * 48, "%s upscale keeps a flat field flat (%d/%d)",
           sc3k_metal_has_metalfx(p) ? "MetalFX" : "bilinear fallback", greenish, 112 * 48);
+    sc3k_metal_destroy(p);
+}
+
+static void test_metalfx_nearest_fallback(void) {
+    setenv("SC3K_METALFX_UI", "nearest", 1);
+    sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_METALFX);
+    unsetenv("SC3K_METALFX_UI");
+    const uint16_t bw[2] = {0x0000, 0xFFFF};
+    sc3k_metal_set_drawable_size(p, 4, 2);
+    CHECK(sc3k_metal_upload_and_present(p, bw, 2, 1, 4, SC3K_FMT_RGB565, 1, 0, 0, 0, 0) == 0,
+          "MetalFX crisp fallback upload");
+    Image img = readback(p);
+    CHECK(px_is(img, 1, 0, 0, 0, 0) && px_is(img, 2, 0, 255, 255, 255),
+          "SC3K_METALFX_UI=nearest bypasses MetalFX for a crisp full-frame fallback");
+    sc3k_metal_destroy(p);
+}
+
+static void test_metalfx_ui_split(void) {
+    unsetenv("SC3K_METALFX_UI");
+    sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_METALFX);
+    std::vector<uint16_t> px(256 * 192, 0x07E0);
+    for (int y = 10; y < 12; y++)
+        for (int x = 232; x < 238; x++)
+            px[(size_t)y * 256 + (size_t)x] = x & 1 ? 0xFFFF : 0x0000;
+    for (int y = 22; y < 24; y++)
+        for (int x = 20; x < 24; x++)
+            px[(size_t)y * 256 + (size_t)x] = x & 1 ? 0xFFFF : 0x0000;
+    for (int y = 176; y < 182; y++)
+        for (int x = 10; x < 12; x++)
+            px[(size_t)y * 256 + (size_t)x] = y & 1 ? 0xFFFF : 0x0000;
+    for (int y = 155; y < 157; y++)
+        for (int x = 220; x < 222; x++)
+            px[(size_t)y * 256 + (size_t)x] = x & 1 ? 0xFFFF : 0x0000;
+    sc3k_gpu_glyph_t glyph = {};
+    glyph.src_x = 20, glyph.src_y = 20, glyph.src_w = 4, glyph.src_h = 8, glyph.font_id = 99;
+    sc3k_metal_set_glyph_overlay(p, &glyph, 1);
+    sc3k_metal_set_world_view(p, 232, 176);
+    sc3k_metal_set_drawable_size(p, 360, 270);
+    CHECK(sc3k_metal_upload_and_present(p, px.data(), 256, 192, 512, SC3K_FMT_RGB565, 1, 0, 0, 0, 0) == 0,
+          "MetalFX UI split upload");
+    Image img = readback(p);
+    if (sc3k_metal_has_metalfx(p)) {
+        CHECK(px_is(img, 326, 14, 0, 0, 0) && px_is(img, 328, 14, 255, 255, 255),
+              "right tool panel is nearest sampled at 1.40625x");
+        CHECK(px_is(img, 28, 31, 0, 0, 0) && px_is(img, 30, 31, 255, 255, 255),
+              "map text glyph rect is nearest composited");
+        CHECK(px_is(img, 14, 248, 0, 0, 0) && px_is(img, 14, 249, 255, 255, 255),
+              "bottom status bar is nearest sampled");
+        CHECK(px_is(img, 309, 218, 0, 0, 0) && px_is(img, 311, 218, 255, 255, 255),
+              "bottom-right minimap is nearest sampled");
+    }
+    sc3k_metal_destroy(p);
+}
+
+static bool ppm_token(FILE *f, std::string *out) {
+    int c;
+    do {
+        c = fgetc(f);
+        if (c == '#')
+            while ((c = fgetc(f)) != EOF && c != '\n') {
+            }
+    } while (c != EOF && isspace(c));
+    if (c == EOF) return false;
+    out->clear();
+    do {
+        out->push_back((char)c);
+        c = fgetc(f);
+    } while (c != EOF && !isspace(c));
+    return true;
+}
+
+static void capture_berlin_if_requested(void) {
+    const char *input = getenv("SC3K_METAL_CAPTURE_PPM"), *dir = getenv("SC3K_METAL_CAPTURE_DIR");
+    if (!input || !input[0]) return;
+    if (!dir || !dir[0]) dir = "work/user/city_capture/presented";
+    FILE *f = fopen(input, "rb");
+    std::string token;
+    int w = 0, h = 0, maxv = 0;
+    bool ok = f && ppm_token(f, &token) && token == "P6" && ppm_token(f, &token) && (w = atoi(token.c_str())) > 0 &&
+              ppm_token(f, &token) && (h = atoi(token.c_str())) > 0 && ppm_token(f, &token) &&
+              (maxv = atoi(token.c_str())) == 255;
+    if (!ok) {
+        if (f) fclose(f);
+        CHECK(false, "SC3K_METAL_CAPTURE_PPM is a readable P6 PPM");
+        return;
+    }
+    std::vector<uint8_t> rgb((size_t)w * (size_t)h * 3u);
+    ok = fread(rgb.data(), 1, rgb.size(), f) == rgb.size();
+    fclose(f);
+    if (!ok) {
+        CHECK(false, "SC3K_METAL_CAPTURE_PPM contains all pixels");
+        return;
+    }
+    std::vector<uint16_t> px((size_t)w * (size_t)h);
+    for (size_t i = 0; i < px.size(); i++)
+        px[i] = (uint16_t)(((uint16_t)(rgb[i * 3] >> 3) << 11) | ((uint16_t)(rgb[i * 3 + 1] >> 2) << 5) |
+                           (rgb[i * 3 + 2] >> 3));
+    std::vector<uint16_t> shifted(px.size(), 0);
+    const int panel_x = w * 930 / 1024, minimap_x = w * 865 / 1024, minimap_y = h * 605 / 768;
+    const int status_y = h * 705 / 768, dx = w * 32 / 1024;
+    for (int y = 0; y < h; y++) {
+        const int world_right = y < minimap_y ? panel_x : y < status_y ? minimap_x : 0;
+        for (int x = world_right; x < w; x++)
+            shifted[(size_t)y * (size_t)w + (size_t)x] = px[(size_t)y * (size_t)w + (size_t)x];
+        for (int x = 0; x + dx < world_right; x++)
+            shifted[(size_t)y * (size_t)w + (size_t)(x + dx)] = px[(size_t)y * (size_t)w + (size_t)x];
+    }
+
+    mkdir(dir, 0755);
+    sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_METALFX);
+    bool saved = p != nullptr;
+    const int sizes[][2] = {{w * 2, h * 2}, {w * 45 / 32, h * 45 / 32}, {w * 25 / 16, h * 25 / 16}};
+    const char *scale_names[] = {"2x", "1440x1080", "noninteger"};
+    const uint16_t *frames[] = {px.data(), shifted.data()};
+    const char *frame_names[] = {"static", "shifted"};
+    for (int s = 0; saved && s < 3; s++) {
+        sc3k_metal_set_drawable_size(p, sizes[s][0], sizes[s][1]);
+        for (int i = 0; saved && i < 2; i++) {
+            saved = sc3k_metal_upload_and_present(p, frames[i], w, h, w * 2, SC3K_FMT_RGB565, (uint32_t)(1 + s * 2 + i),
+                                                  0, 0, 0, 0) == 0;
+            char path[1024];
+            snprintf(path, sizeof path, "%s/%s_%s.ppm", dir, frame_names[i], scale_names[s]);
+            saved = saved && sc3k_metal_dump_ppm(p, path) == 0;
+        }
+    }
+    CHECK(saved, "presented Berlin frames written to %s", dir);
     sc3k_metal_destroy(p);
 }
 
@@ -498,6 +629,18 @@ static uint64_t frames_now(void) {
     return st.frames;
 }
 
+static uint64_t stable_frames(void) {
+    uint64_t previous = frames_now();
+    int stable_ms = 0;
+    for (int i = 0; i < 1000 && stable_ms < 40; i++) {
+        usleep(1000);
+        uint64_t current = frames_now();
+        stable_ms = current == previous ? stable_ms + 1 : 0;
+        previous = current;
+    }
+    return previous;
+}
+
 static void test_gpu_thread(void) {
     sc3k_config_t *cfg = sc3k_config_global();
     cfg->fps_cap = 0;
@@ -525,14 +668,18 @@ static void test_gpu_thread(void) {
         memcpy(&g_dd.px[(size_t)(i % 8) * 16], &v, 2);
         hle_dd_primary_hook();
     }
-    n = frames_now();
     uint8_t sheet[4] = {1, 1, 1, 1};
     sc3k_ddraw_bridge_register_font(3, sheet, 2, 2, 2, 0, 0);
+    CHECK(wait_frames(n + 1), "font upload completes before glyph synchronization check");
     sc3k_gpu_glyph_t g = {};
     g.src_x = 4, g.src_y = 4, g.src_w = 2, g.src_h = 2, g.atlas_w = 2, g.atlas_h = 2, g.font_id = 3;
     g.fg_rgba = 0xFFFFFFFFu;
+    n = stable_frames();
     sc3k_ddraw_bridge_set_glyphs(&g, 1);
-    CHECK(wait_frames(n + 1), "glyph change alone triggers a present");
+    usleep(20000);
+    CHECK(frames_now() == n, "glyph overlay waits for its matching primary frame");
+    hle_dd_primary_hook();
+    CHECK(wait_frames(n + 1), "primary frame publishes its matching glyph overlay");
     usleep(20000);
     img = readback(p);
     bool rows = !img.rgba.empty();
@@ -553,6 +700,7 @@ static void test_gpu_thread(void) {
     sc3k_ddraw_bridge_set_glyphs(nullptr, 0);
     sc3k_ddraw_bridge_stop_gpu_thread();
     sc3k_ddraw_bridge_stop_gpu_thread();
+    hle_dd_primary_hook();
     CHECK(sc3k_ddraw_bridge_tick() == 1, "after stop, tick presents synchronously again");
     CHECK(block_is(readback(p), 16, 16, 8, 8, 0, 255, 0), "cleared glyphs gone");
     sc3k_ddraw_bridge_register_font(4, nullptr, 2, 2, 2, 0, 0);
@@ -569,6 +717,9 @@ int main(int argc, char **argv) {
         test_formats();
         test_dirty_and_skip();
         test_scaling();
+        test_metalfx_nearest_fallback();
+        test_metalfx_ui_split();
+        capture_berlin_if_requested();
         test_sharp_and_integer();
         test_ring_dirty();
         test_glyphs();
