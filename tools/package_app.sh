@@ -26,6 +26,7 @@ FORCE_INSTALL=0
 
 die() {
     printf '\nERROR: %s\n' "$*" >&2
+    printf '##error %s\n' "$*"
     exit 1
 }
 log() { printf '[package] %s\n' "$*"; }
@@ -36,11 +37,17 @@ usage() {
 
 Options:
   --installer PATH   GOG offline installer (read-only; never modified)
-  --out DIR          where to install the app (default: ~/Applications)
+  --out DIR          where to install the app (default: ~/Applications); a staging
+                     directory works too, the app is just assembled there
   --jobs N           parallel lift/compile jobs (default: $JOBS)
   --cache DIR        staging/cache root (default: ~/Library/Caches/te-taone-3000)
   --clean            discard this installer's cached extraction, lift and build first
   --force-install    replace an existing app at the destination even if it is not ours
+
+Environment (used by the self-contained installer; Homebrew is not needed then):
+  SC3K_TOOLS_DIR     prefix with bin/{cmake,ninja,innoextract} + lib/
+  SC3K_SDL3_DIR      SDL3 prefix (lib/libSDL3.0.dylib, lib/cmake/SDL3)
+  SC3K_WHEELS_DIR    wheelhouse for packaging/requirements.txt (pip --no-index)
 EOF
 }
 
@@ -67,11 +74,15 @@ STAGE_NAMES=()
 STAGE_SECS=()
 STAGE_T0=0
 STAGE_CUR=""
+STAGE_INDEX=0
+STAGE_TOTAL=9
 stage() {
     stage_end
     STAGE_CUR="$1"
     STAGE_T0=$SECONDS
+    STAGE_INDEX=$((STAGE_INDEX + 1))
     printf '\n==> %s\n' "$1"
+    printf '##stage %d/%d %s\n' "$STAGE_INDEX" "$STAGE_TOTAL" "$1"
 }
 stage_end() {
     if [[ -n "$STAGE_CUR" ]]; then
@@ -114,24 +125,38 @@ macos_major="$(sw_vers -productVersion | cut -d. -f1)"
 ((macos_major >= 15)) || die "macOS 15 or later is required (found $(sw_vers -productVersion))"
 
 need_clt=0
-missing_brew=()
 xcode-select -p >/dev/null 2>&1 && xcrun -f clang >/dev/null 2>&1 || need_clt=1
 for t in codesign install_name_tool otool ditto; do
     command -v "$t" >/dev/null 2>&1 || need_clt=1
 done
 [[ -x /usr/libexec/PlistBuddy ]] || die "/usr/libexec/PlistBuddy is missing"
-BREW_BIN="$(command -v brew || true)"
+
+# SC3K_TOOLS_DIR points at the installer's self-contained cmake/ninja/innoextract; Homebrew is then
+# not needed (and deliberately not on PATH). Without it the developer's Homebrew toolchain is used.
+BUNDLED=0
+if [[ -n "${SC3K_TOOLS_DIR:-}" ]]; then
+    BUNDLED=1
+    [[ -d "$SC3K_TOOLS_DIR/bin" ]] || die "SC3K_TOOLS_DIR=$SC3K_TOOLS_DIR has no bin/ directory"
+    export PATH="$SC3K_TOOLS_DIR/bin:$PATH"
+fi
+BREW_BIN=""
 BREW_PREFIX="/opt/homebrew"
-[[ -n "$BREW_BIN" ]] && BREW_PREFIX="$("$BREW_BIN" --prefix)"
-export PATH="$BREW_PREFIX/bin:$PATH"
-command -v cmake >/dev/null 2>&1 || missing_brew+=(cmake)
-command -v ninja >/dev/null 2>&1 || missing_brew+=(ninja)
-command -v innoextract >/dev/null 2>&1 || missing_brew+=(innoextract)
-SDL3_DYLIB="$BREW_PREFIX/opt/sdl3/lib/libSDL3.0.dylib"
-[[ -f "$SDL3_DYLIB" && -d "$BREW_PREFIX/opt/sdl3/lib/cmake/SDL3" ]] || missing_brew+=(sdl3)
+if ((!BUNDLED)); then
+    BREW_BIN="$(command -v brew || true)"
+    [[ -n "$BREW_BIN" ]] && BREW_PREFIX="$("$BREW_BIN" --prefix)"
+    export PATH="$BREW_PREFIX/bin:$PATH"
+fi
+missing=()
+for t in cmake ninja innoextract; do command -v "$t" >/dev/null 2>&1 || missing+=("$t"); done
+SDL3_PREFIX="${SC3K_SDL3_DIR:-$BREW_PREFIX/opt/sdl3}"
+SDL3_DYLIB="$SDL3_PREFIX/lib/libSDL3.0.dylib"
+SDL3_CMAKE_DIR="$SDL3_PREFIX/lib/cmake/SDL3"
+[[ -f "$SDL3_DYLIB" && -d "$SDL3_CMAKE_DIR" ]] || missing+=(sdl3)
 
 HOST_PY=""
-for cand in "$BREW_PREFIX/bin/python3" /usr/bin/python3 python3; do
+py_cands=(/usr/bin/python3 python3)
+((!BUNDLED)) && py_cands=("$BREW_PREFIX/bin/python3" "${py_cands[@]}")
+for cand in "${py_cands[@]}"; do
     if command -v "$cand" >/dev/null 2>&1 &&
         "$cand" -c 'import sys, venv; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
         HOST_PY="$(command -v "$cand")"
@@ -140,12 +165,19 @@ for cand in "$BREW_PREFIX/bin/python3" /usr/bin/python3 python3; do
 done
 [[ -n "$HOST_PY" ]] || need_clt=1
 
-if ((need_clt)) || ((${#missing_brew[@]})); then
+if ((need_clt)) || ((${#missing[@]})); then
     printf '\nMissing prerequisites:\n' >&2
     ((need_clt)) && printf '  - Xcode Command Line Tools (clang, codesign, python3):  xcode-select --install\n' >&2
-    if ((${#missing_brew[@]})); then
-        [[ -z "$BREW_BIN" ]] && printf '  - Homebrew:  see https://brew.sh\n' >&2
-        printf '  - Homebrew packages (%s):  brew install %s\n' "${missing_brew[*]}" "${missing_brew[*]}" >&2
+    if ((${#missing[@]})); then
+        if ((BUNDLED)); then
+            printf '  - the bundled build tools are incomplete (%s)\n' "${missing[*]}" >&2
+        else
+            [[ -z "$BREW_BIN" ]] && printf '  - Homebrew:  see https://brew.sh\n' >&2
+            printf '  - Homebrew packages (%s):  brew install %s\n' "${missing[*]}" "${missing[*]}" >&2
+        fi
+    fi
+    if ((BUNDLED)); then
+        die "the installer bundle is incomplete; rebuild it with tools/build_installer.sh"
     fi
     printf '\nAll at once:  xcode-select --install; brew install cmake ninja sdl3 innoextract\n' >&2
     exit 1
@@ -168,8 +200,15 @@ if [[ ! -x "$VENV/bin/python" || "$(cat "$VENV/.sc3k-requirements" 2>/dev/null)"
     log "creating $VENV ($("$HOST_PY" -V 2>&1))"
     rm -rf "$VENV"
     "$HOST_PY" -m venv "$VENV"
-    "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -r "$REQ" ||
-        die "pip could not install $REQ (network needed once)"
+    if [[ -n "${SC3K_WHEELS_DIR:-}" ]]; then
+        log "installing wheels offline from $SC3K_WHEELS_DIR"
+        "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check \
+            --no-index --find-links "$SC3K_WHEELS_DIR" -r "$REQ" ||
+            die "pip could not install $REQ from $SC3K_WHEELS_DIR (wheels are missing or for another Python)"
+    else
+        "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -r "$REQ" ||
+            die "pip could not install $REQ (network needed once)"
+    fi
     printf '%s\n' "$req_sha" >"$VENV/.sc3k-requirements"
 else
     log "reusing $VENV"
@@ -269,9 +308,18 @@ nmods="$(grep -c . "$LIFT/modules_manifest.tsv")"
 # ---------------------------------------------------------------- 6. build
 stage "release build"
 BUILD="$KEY_DIR/build"
+if [[ -f "$BUILD/CMakeCache.txt" ]]; then
+    cached_src="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$BUILD/CMakeCache.txt")"
+    if [[ -n "$cached_src" && "$cached_src" != "$ROOT" ]]; then
+        log "cached build belongs to $cached_src; configuring a fresh build"
+        rm -rf "$BUILD"
+    fi
+fi
 cmake -S "$ROOT" -B "$BUILD" -G Ninja -Wno-dev \
     -DCMAKE_BUILD_TYPE=Release \
     -DHOMEBREW_PREFIX="$BREW_PREFIX" \
+    -DSDL3_DIR="$SDL3_CMAKE_DIR" \
+    -DCMAKE_PREFIX_PATH="$SDL3_PREFIX" \
     -DSC3K_LIFTED_DIR="$LIFT" \
     -DSC3K_BUILD_SELFTESTS=OFF >"$KEY_DIR/cmake-configure.log" 2>&1 ||
     { tail -40 "$KEY_DIR/cmake-configure.log" >&2; die "cmake configure failed (log: $KEY_DIR/cmake-configure.log)"; }
@@ -304,7 +352,7 @@ while read -r rp; do
     @*) ;;
     *) install_name_tool -delete_rpath "$rp" "$BIN" 2>/dev/null ;;
     esac
-done < <(otool -l "$BIN" | awk '$1 == "cmd" && $2 == "LC_RPATH" {r = 1} r && $1 == "path" {print $2; r = 0}')
+done < <(otool -l "$BIN" | sed -n 's/^ *path \(.*\) (offset [0-9]*)$/\1/p')
 ((has_fw_rpath)) || install_name_tool -add_rpath "@executable_path/../Frameworks" "$BIN" 2>/dev/null
 for f in "$BIN" "$FW/libSDL3.0.dylib"; do
     bad="$(otool -L "$f" | awk 'NR > 1 {print $1}' | grep -Ev '^(/usr/lib/|/System/Library/|@rpath/)' || true)"
@@ -390,6 +438,7 @@ printf '  saves/ini   %s\n' "$USER_DATA"
 printf '  stages     '
 for i in "${!STAGE_NAMES[@]}"; do printf ' %s %ss;' "${STAGE_NAMES[$i]}" "${STAGE_SECS[$i]}"; done
 printf '\n\n'
+printf '##done %s\n' "$DEST"
 cat <<EOF
 This app contains code translated from, and data copied out of, YOUR copy of SimCity 3000 Unlimited.
 It is for this Mac only: do not share, upload or redistribute it. Delete the cache with

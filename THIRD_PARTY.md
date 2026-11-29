@@ -18,6 +18,25 @@ This repository contains native Apple Silicon (`arm64` macOS + `Metal.framework`
   - `tools/lift/eh32.py`, `drive32.py`: MSVC 6.0 `mov eax, imm32; call _EH_prolog` frame detection, unreferenced `_EH_prolog` thunk seeding, and `_setjmp3`/`longjmp` landing-pad recovery.
   - `runtime/win32hle/`: Multi-DLL support (`MAX_MODULES 128`, fixed dense rebase registration, topological `DllMain`, `LoadLibraryA`/`ExA`, export-table `GetProcAddress`, `recomp_pe_bind2` for code + data globals, `QueueUserAPC`/`SuspendThread`, 16bpp `RGB565` default surface creation).
 
+## Bundled in the Installer App (`tools/build_installer.sh`)
+
+`Te Tāone 3000 Installer.app` is built by copying the following components out of the builder's Homebrew,
+rewriting their load paths to live inside the bundle, and ad-hoc signing them. The bundle contains no game
+data and no lifted game code, only this repository's tracked source snapshot plus these tools. Their license
+files ship in `Contents/Resources/licenses/`.
+
+- **cmake** — BSD 3-Clause (`cmake-BSD-3-Clause.txt`), binary plus `share/cmake` modules.
+- **ninja** — Apache License 2.0 (`ninja-Apache-2.0.txt`).
+- **innoextract** — zlib license (`innoextract-zlib.txt`).
+- **Boost** (`libboost_iostreams`, `_filesystem`, `_date_time`, `_program_options`, `_random`, `_atomic`,
+  `_container`) — Boost Software License 1.0 (`boost-BSL-1.0.txt`), needed by innoextract.
+- **liblzma** (xz) — 0BSD (`xz-liblzma-0BSD.txt`) and **zstd** — BSD 3-Clause (`zstd-BSD-3-Clause.txt`),
+  dependencies of Boost.Iostreams.
+- **SDL3** — zlib license (`SDL3-zlib.txt`): dylib, headers and CMake package for the build.
+- **capstone** — BSD 3-Clause (`capstone-BSD-3-Clause.txt`) and **pefile** — MIT (`pefile-MIT.txt`),
+  installed from bundled arm64 wheels.
+- **Te Tāone 3000** — GNU GPL v3 or later (`TeTaone3000-GPL-3.0-or-later.txt`).
+
 ## Apple System Frameworks & External Libraries
 
 - **Apple macOS SDK Frameworks:** `Metal.framework`, `MetalFX.framework` (`MTLFXSpatialScaler`, optional), `QuartzCore.framework` (`CAMetalLayer`), `Cocoa.framework`, `AudioToolbox.framework`, `CoreGraphics.framework`, `Foundation.framework`.

@@ -10,12 +10,15 @@ This is an unofficial fan project, not affiliated with or endorsed by EA or Maxi
 
 ## Quick start
 
-1. Install the tools: `xcode-select --install`, then `brew install cmake ninja sdl3 innoextract`.
-2. In this folder, run the packer on your GOG installer:
-   ```sh
-    ./tools/package_app.sh --installer ~/Downloads/setup_simcity_3000_unlimited_2.0.949\(a\)_*.exe
-   ```
-3. Open **Te Tāone 3000** from `~/Applications`. If macOS blocks it the first time, right-click it and choose Open.
+**Easiest way.** Get `TeTaone3000-Installer.dmg` (download it, or build it with `bash tools/build_installer.sh`), open it and drag **Te Tāone 3000 Installer** into Applications. Open it, drop your GOG SimCity 3000 Unlimited installer `.exe` on the window and click Build. The installer brings its own cmake, ninja, innoextract, SDL3 and Python wheels; it only needs Apple's Xcode Command Line Tools and offers to install them for you.
+
+**With Terminal.** Install the tools (`xcode-select --install`, then `brew install cmake ninja sdl3 innoextract`) and run the packer on your GOG installer:
+
+```sh
+./tools/package_app.sh --installer ~/Downloads/setup_simcity_3000_unlimited_2.0.949\(a\)_*.exe
+```
+
+Either way you end up with **Te Tāone 3000** in Applications. If macOS blocks it the first time, right-click it and choose Open.
 
 The rest of this page goes through each step in more detail.
 
@@ -27,11 +30,24 @@ Te Tāone is te reo Māori for "the town" or "the city", and the project is made
 
 - A Mac with Apple Silicon (No Intel support yet) on macOS 15
 - Your own copy of SimCity 3000 Unlimited from [GOG](https://www.gog.com), version 2.0.949(a). You need the offline installer
-- Xcode Command Line Tools: `xcode-select --install`
-
+- Xcode Command Line Tools: `xcode-select --install` (the installer app offers this for you)
+- Homebrew, only if you build with the Terminal method below: `brew install cmake ninja sdl3 innoextract`
 - About 5 GB of free disk space and about 3 minutes for the first build. The space covers the installer, a build cache of roughly 1.8 GB and the 754 MB app.
 
 ## Install
+
+### Easiest way: the installer app
+
+Get `TeTaone3000-Installer.dmg` and double-click it. Drag **Te Tāone 3000 Installer** into Applications (it works from the disk image too), then open it.
+
+1. The first window checks your Mac. If Apple's Xcode Command Line Tools are missing it explains why they're needed and has an **Install Command Line Tools** button; click **Check again** when Apple's download finishes. Nothing else is needed: the installer carries its own cmake, ninja, innoextract, SDL3 and Python wheels, and it never touches Homebrew.
+2. Drag your GOG SimCity 3000 Unlimited installer (the `.exe` from your GOG library) onto the drop zone, or click **Choose…**. It checks the file before starting and tells you if it's a different game or build.
+3. Click **Build**. The window shows the current stage, a progress bar and the full log. The first build takes about 3 minutes and needs about 5 GB of free space; later builds reuse the same cache in `~/Library/Caches/te-taone-3000/` and take seconds. **Cancel** stops a build cleanly.
+4. When it says **Te Tāone 3000 is ready**, click **Move to Applications** (or **Show in Finder** to drag it yourself). **Open** starts the game.
+
+If something goes wrong, the installer shows a plain-English message, copies the full log for you and points at `~/Library/Logs/Te Taone 3000/installer.log`.
+
+### With Terminal
 
 First get this repository. Clone it (`git clone https://github.com/prasys/te-taone-3000.git`) or download the ZIP and unpack it, then open Terminal in that folder.
 
@@ -49,7 +65,7 @@ Your saved cities and settings live in `~/Library/Application Support/Te Taone 3
 
 ### Updating or rebuilding
 
-Pull the latest version of this repository and run the same command again. If the game data hasn't changed, it finishes in about 11 seconds because the packer reuses its cache in `~/Library/Caches/te-taone-3000/`. Add `--clean` to throw the cache away and start fresh. Your saves stay put either way.
+Pull the latest version of this repository and run the same command again. If the game data hasn't changed, it finishes in about 11 seconds because the packer reuses its cache in `~/Library/Caches/te-taone-3000/`. Add `--clean` to throw the cache away and start fresh. Your saves stay put either way. With the installer app, download (or build) the new version and run it again; it rebuilds into the same cache and replaces the app it made earlier.
 
 ### Keep the app to yourself
 
