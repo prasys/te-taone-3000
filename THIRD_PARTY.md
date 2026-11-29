@@ -25,7 +25,31 @@ This repository contains native Apple Silicon (`arm64` macOS + `Metal.framework`
 
 ## Clean-Room & Architectural References (Not Vendored)
 
-- **`nanofives/sc3kre`** (MIT License, read-only `work/refs/sc3kre/`): Behavior reference for the GZCOM director layout, DirectDraw 16bpp `RGB565` pipeline, font metrics, disaster scan bound, no-churn and per-vehicle siren behavior, sprite loader tuning, highway speed, NOPAUSE, and sprite crash guards; all runtime code here is a clean-room native implementation, with no third-party LGPL headers or Windows patch-cave code.
+- **`nanofives/sc3kre`** (MIT License, read-only upstream at `work/refs/sc3kre/`): upstream for adapted native hooks and host code (`src/runtime/sc3k_autosave.c`: autosave and the `P` / `1`-`4` keys, from `re/harness/src/sc3autosave.c` and `sc3resize.c`); no third-party LGPL headers, Windows DLL injection, patch caves, or Win32 thread/hook code.
+
+```text
+MIT License
+
+Copyright (c) 2026 nanofives
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 - **`elishacloud/dxwrapper`** (zlib License, read-only `work/refs/dxwrapper/`): DirectDraw semantic reference only (surfaces, palettes, color keys, blits).
 - **`UncleUncleRj/SC3K-ModernCamera`** (GPL-3.0, not vendored): inspiration for the control scheme only (`WASD` pan, `Q`/`E` rotate, middle-mouse drag, wheel zoom). The Modern Camera in `sc3k_input.c` and `sc3k_mods.c` is a clean-room reimplementation on the HLE input queue and post-lift hooks; no code, DLL injection, or patch data was copied.
 - **`dege-diosg/dgVoodoo2`** (closed source, not vendored): inspired only the goal of colour-accurate output, realised as a `kCGColorSpaceSRGB`-tagged `CAMetalLayer` under ColorSync. Nothing from it is used, linked, or redistributed.

@@ -51,6 +51,9 @@ uint32_t sc3k_mod_sim_clock_ms(void);
 uint32_t sc3k_mod_siren_threshold(void);
 uint32_t sc3k_mod_dstr256_clamp(uint32_t n);
 uint32_t sc3k_mod_churn_value(uint32_t kind, uint32_t orig);
+uint32_t sc3k_mod_abandon_roll(uint32_t site, uint32_t orig);
+int sc3k_mod_abandon_post(uint32_t site);
+int sc3k_mod_abandon_farm(uint32_t site);
 void sc3k_mod_siren_position(uint32_t actor_va, uint32_t vehicle_va);
 void sc3k_mod_siren_state(uint32_t actor_va, uint32_t vehicle_va, uint32_t state);
 void sc3k_mod_siren_remove(uint32_t actor_va, uint32_t vehicle_va);
@@ -171,6 +174,25 @@ def simrun_hooks():
         hs.append(sub('rci.churn.%x' % r, 'SIMRCI.DLL', r,
                       ('_flag_b = (uint32_t)(MEM32(0x%X));' % dense_global,
                        '_flag_b = (uint32_t)(sc3k_mod_churn_value(%du, MEM32(0x%X)));' % (kind, dense_global))))
+    roll_sites = (0x2951B, 0x10353, 0x18557, 0x2939D, 0x101D5, 0x18630)
+    for i, r in enumerate(roll_sites):
+        hs.append(sub('rci.abandon.roll.%x' % r, 'SIMRCI.DLL', r,
+                      ('RECOMP_CALL(sub_00B39A9A);',
+                       'RECOMP_CALL(sub_00B39A9A); eax = sc3k_mod_abandon_roll(%du, eax);' % i)))
+        hs[-1].expect = 'call 0xb39a9a'
+    post_sites = (0x2934F, 0x2942A, 0x10187, 0x10262, 0x18523, 0x18616, 0x18705)
+    for i, r in enumerate(post_sites):
+        target = 'sub_00B29A38' if i < 4 else 'sub_00B191FE'
+        hs.append(sub('rci.abandon.post.%x' % r, 'SIMRCI.DLL', r,
+                      ('RECOMP_CALL(%s);' % target,
+                       'RECOMP_FLAGS_OUT(); if (!sc3k_mod_abandon_post(%du)) RECOMP_CALL(%s);' % (i, target))))
+    farm_sites = ((0x18508, 0x1850B), (0x185FB, 0x185FE), (0x186E7, 0x186EA))
+    for i, (r, _) in enumerate(farm_sites):
+        hs.append(sub('rci.abandon.farm.%x' % r, 'SIMRCI.DLL', r,
+                      ('RECOMP_ICALL(MEM32(eax + 0x5C));',
+                       'RECOMP_FLAGS_OUT(); if (sc3k_mod_abandon_farm(%du)) esp += 4u; '
+                       'else RECOMP_ICALL(MEM32(eax + 0x5C));' % i)))
+        hs[-1].expect = 'call dword ptr [eax + 0x5c]'
     hs += [ins('entry', 'audio.siren.position', 'AUDIO.DLL', 0x134FB,
                'sc3k_mod_siren_position(ecx, MEM32(esp + 4u));', 'push ebp'),
            ins('entry', 'audio.siren.remove13', 'AUDIO.DLL', 0x13873,
@@ -362,6 +384,8 @@ def apply_one(lines, h, va):
     blk = block_of(lines, va)
     if not blk:
         raise HookError('%s: no lifted instruction at 0x%08X' % (h.hid, va))
+    if h.expect and not any(('/* 0x%08X: %s */' % (va, h.expect)) in lines[i] for i in blk):
+        raise HookError('%s: expected lifted instruction `%s` at 0x%08X' % (h.hid, h.expect, va))
     if h.kind == 'before':
         lines.insert(blk[0], '    %s %s' % (h.code, mk))
         return 1

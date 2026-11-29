@@ -610,6 +610,12 @@ static void test_sim(sc3k_config_t *cfg) {
               sc3k_mod_churn_value(2u, 17u) == 17u,
           "no churn only disables anarchy redevelopment");
     cfg->sim_no_churn = 0;
+    CHECK(!sc3k_mod_abandon_gentle_hold(-2000, -2000, 2000, 25), "gentle threshold includes demand below cutoff");
+    CHECK(sc3k_mod_abandon_gentle_hold(-1000, -2000, 2000, 25), "gentle holds at default quarter range cutoff");
+    CHECK(sc3k_mod_abandon_gentle_hold(0, -2000, 2000, 50), "gentle holds at stock half range cutoff");
+    CHECK(!sc3k_mod_abandon_gentle_hold(-1, -2000, 2000, 0), "zero gentle share never holds negative demand");
+    CHECK(sc3k_mod_abandon_gentle_hold(2000, -2000, 2000, 100), "full gentle share holds through valve maximum");
+    CHECK(!sc3k_mod_abandon_gentle_hold(0, 10, -10, 50), "invalid valve range does not hold");
     const uint32_t siren_actor = galloc(0xB8u), siren_vehicle_a = 0x12000100u, siren_vehicle_b = 0x12000200u;
     MEM32(siren_actor + 0x38u) = 0u, MEM32(siren_actor + 0x90u) = 0xBADu;
     sc3k_mod_siren_state(siren_actor, siren_vehicle_a, 2u);

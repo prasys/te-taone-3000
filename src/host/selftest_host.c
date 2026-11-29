@@ -1,4 +1,5 @@
 #define _DARWIN_C_SOURCE
+#include <fcntl.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -35,6 +36,7 @@ typedef struct {
 int sc3k_host_load_manifest(const char *path, sc3k_manifest_entry_t *out, int max);
 int sc3k_host_cli_to_config(int argc, char **argv, sc3k_config_t *cfg);
 int sc3k_host_hotkey(uint32_t scancode, uint32_t mod);
+int sc3k_host_open_log(const char *dir);
 
 static int g_pass, g_fail;
 #define CHECK(cond, ...)                                                                                               \
@@ -449,6 +451,55 @@ static void test_host_services(const char *dir) {
     sc3k_host_set_default_cursor();
 }
 
+static int file_has(const char *path, const char *want) {
+    char buf[256] = {0};
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    const size_t r = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[r] = 0;
+    return strstr(buf, want) != NULL;
+}
+
+/* stderr on /dev/null (a Finder launch) goes to <dir>/latest.log; the run before it becomes previous.log. */
+static void test_log_file(const char *dir) {
+    char logs[1024], latest[1100], previous[1100], plain[1100];
+    snprintf(logs, sizeof logs, "%s/Logs/Te Taone 3000", dir);
+    snprintf(latest, sizeof latest, "%s/latest.log", logs);
+    snprintf(previous, sizeof previous, "%s/previous.log", logs);
+    snprintf(plain, sizeof plain, "%s/redirected.log", dir);
+    fflush(stderr);
+    const int saved = dup(STDERR_FILENO);
+    const int file = open(plain, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (saved < 0 || file < 0 || dup2(file, STDERR_FILENO) < 0) {
+        CHECK(0, "cannot redirect stderr for the log test");
+        return;
+    }
+    close(file);
+    const int kept = sc3k_host_open_log(logs);
+    const int kept_away = access(latest, F_OK) != 0;
+    int runs = 0;
+    for (int i = 0; i < 2; i++) {
+        const int nul = open("/dev/null", O_WRONLY);
+        if (nul < 0 || dup2(nul, STDERR_FILENO) < 0) break;
+        close(nul);
+        if (!i && sc3k_host_open_log(NULL)) runs = -100;
+        runs += sc3k_host_open_log(logs);
+        fprintf(stderr, "%s run\n", i ? "second" : "first");
+        fflush(stderr);
+    }
+    dup2(saved, STDERR_FILENO);
+    close(saved);
+    CHECK(!kept && kept_away, "a redirected stderr stays where the user sent it");
+    CHECK(runs == 2, "stderr on /dev/null opens the log file, and no directory opens nothing (%d)", runs);
+    CHECK(file_has(latest, "second run") && !file_has(latest, "first run"), "latest.log holds this run");
+    CHECK(file_has(previous, "first run"), "previous.log holds the run before");
+    unlink(latest), unlink(previous), unlink(plain);
+    rmdir(logs);
+    snprintf(logs, sizeof logs, "%s/Logs", dir);
+    rmdir(logs);
+}
+
 static int cli(sc3k_config_t *cfg, const char *a0, const char *a1, const char *a2) {
     char *argv[4] = {(char *)"TeTaone3000", (char *)a0, (char *)a1, (char *)a2};
     int argc = 1 + (a0 != NULL) + (a1 != NULL) + (a2 != NULL);
@@ -528,6 +579,7 @@ int main(int argc, char **argv) {
     mach_leave();
     test_manifest(dir);
     test_host_services(dir);
+    test_log_file(dir);
     test_cli();
     test_fullscreen_and_hotkeys();
     printf("selftest_host: %d passed, %d failed\n", g_pass, g_fail);

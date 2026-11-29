@@ -15,7 +15,7 @@ Native Apple Silicon (`arm64` macOS + **Metal** + **SDL3**) static recompilation
 
 - **Phase 0 (Complete):** Full 36-binary census, `dxwrapper` & `sc3kre` audits, and a 4-module smoke-lift. See [EXPLORATION.md](EXPLORATION.md).
 - **Phase 1–2 (Main Menu reached):** `31` modules lifted into a dense `0x00400000–0x00DA7000` span (`95,952` entries, `98.923%` `.text`, `0` lift errors, `291/291` `arm64` compiles, `388/388` difftest), `338/338` system imports resolved, and the game boots natively to its Main Menu at `1024x768` and in Potato Mode at `800x600`. See [ANALYSIS.md](ANALYSIS.md).
-- **Phase 3 (Graphics, Text, Camera, Big Cities & QoL):** dedicated triple-buffered Metal GPU thread, GPU `.fbf` HiDPI text, Modern Camera, native macOS menu bar / Settings / Spaces fullscreen, and `512–1024` Big Cities plus simulation QoL through `132` fail-closed post-lift hooks. See [Phase 3 features](#phase-3-features--controls).
+- **Phase 3 (Graphics, Text, Camera, Big Cities & QoL):** dedicated triple-buffered Metal GPU thread, GPU `.fbf` HiDPI text, Modern Camera, native macOS menu bar / Settings / Spaces fullscreen, and `512–1024` Big Cities plus simulation QoL through `148` fail-closed post-lift hooks. See [Phase 3 features](#phase-3-features--controls).
 - **sc3kre port:** which `sc3kre` behaviours are ported, partial or missing is tracked in [SC3KRE_PORT_PLAN.md](SC3KRE_PORT_PLAN.md).
 
 ## Phase 3 features & controls
@@ -26,12 +26,14 @@ Native Apple Silicon (`arm64` macOS + **Metal** + **SDL3**) static recompilation
 - **MetalFX fallback:** `SC3K_METALFX_UI=nearest` bypasses the scaler for the whole frame and uses nearest sampling, keeping baked text crisp at the cost of MetalFX city upscaling.
 - **Text:** the game's `.fbf` glyphs are re-rendered by an instanced Metal glyph pass at drawable resolution (`--no-gpu-glyphs` to disable). With `glyph_mode = vector` (default; `SC3K_GLYPH_MODE=bitmap` or the Settings checkbox switch it live), each glyph is redrawn from a matched system vector face fitted to the bitmap's ink box, and the scaled bitmap ink under it is erased. The layer is tagged `kCGColorSpaceSRGB` so ColorSync maps output to the display.
 - **Fullscreen:** native Spaces fullscreen with `Cmd+Return`, `Alt+Return`, or `F11` (no display mode switch).
-- **Settings:** native macOS menu bar and a `Cmd+,` Settings panel (tabs Display, Camera, City & Sim, Performance, Audio); changes apply live and persist to `sc3k_native_settings.ini` in the user dir.
+- **Settings:** native macOS menu bar and a `Cmd+,` Settings panel (tabs Display, Camera, City & Sim, Simulation, Performance, Game, Audio); changes apply live and persist to `sc3k_native_settings.ini` in the user dir.
 - **Game resolution:** choose a startup size in Settings (common presets, Match display, or custom dimensions); it persists as `start_w` / `start_h` and takes effect after restarting. `SC3K_START_W` and `SC3K_START_H` set the same values.
 - **Smooth ticker:** toggle ticker smoothing live in Settings or set `SC3K_TICKER_SMOOTH=1`.
 - **Modern Camera (clean-room):** `W`/`A`/`S`/`D` pan, `Q`/`E` rotate, middle-mouse (`M3`) drag, smooth wheel / trackpad zoom, sideways scroll pans. Disabled while an edit box has focus so typing stays typing; every held key, the `M3` drag, and the wheel fraction are released on focus loss, minimise, or hide.
-- **Big Cities & QoL:** `512`–`1024` maps, simulation-while-scrolling, clock rate, no-churn, disaster scan bounds, per-vehicle siren state, land-value fixes, sprite loader controls, highway speed, and optional no-pause windows, applied by `tools/sc3k_hooks.py` (`132` fail-closed hooks in `26` lifted shards; `run_lift.py` applies them, `--verify` refuses a partial set). Sprite loader defaults are 40 buildings per wake and 1000 µs sleep; highway speed defaults to 1.5×; no-pause defaults off.
-- **Simulation tuning:** `[mods] spr_budget = 40` (0–200; 0 restores stock), `spr_sleep_us = 1000` (0–20000; 0 restores stock), `hwy_speed = 1.5` (0.25–4), and `sim_nopause = 0` in `sc3k_native_settings.ini`; override with `SC3K_SPR_BUDGET`, `SC3K_SPR_SLEEP_US`, `SC3K_HWY_SPEED`, and `SC3K_NOPAUSE`. The Settings panel has live controls. Query keeps its stock pause because the query window holds the city lock.
+- **Big Cities & QoL:** `512`–`1024` maps, simulation-while-scrolling, clock rate, no-churn, sandbox/gentle abandonment options, disaster scan bounds, per-vehicle siren state, land-value fixes, sprite loader controls, highway speed, and optional no-pause windows, applied by `tools/sc3k_hooks.py` (`148` fail-closed hooks in `26` lifted shards; `run_lift.py` applies them, `--verify` refuses a partial set). Sprite loader defaults are 40 buildings per wake and 1000 µs sleep; highway speed defaults to 1.5×; sandbox and gentle default off.
+- **Simulation tuning:** `[mods] sim_sandbox = 0`, `sim_gentle = 0`, and `sim_gentle_share = 25` in `sc3k_native_settings.ini`; override with `SC3K_SIM_SANDBOX`, `SC3K_SIM_GENTLE`, and `SC3K_SIM_GENTLE_SHARE`. Gentle share is clamped to 0–100%; its default 25% means negative demand abandons only in the bottom quarter of the valve range. Sandbox prevents occupied R/C/I abandonment and farm removals, but can leave industrial demand stuck negative, so it is off by default. Set `SC3K_TRACE_ABANDON=1` to log would-abandon and blocked counters once per minute. The Settings panel has a Simulation tab.
+- **Pause/speed keys and autosave (`sc3k_autosave.c`, adapted from sc3kre `sc3autosave.c` / `sc3resize.c`, MIT):** `P` toggles pause and `1`–`4` set Turtle/Llama/Cheetah/African Swallow by posting the game's own messages (`0xC2A35D7E`/`0xC2A35D80` pause/resume, `0xC2684065` speed) through its message server; plain presses only, never while a text field has focus, and a handled press is swallowed with its release (the game's hotkey table binds these keys to commands that do nothing for pause or speed). Autosave runs the File menu's Save command (CLSID `0x410438DD`, recipe at SC3U `0x004108F3`) under one city hold (`vt+0x21C`/`+0x220`) to `<city> (auto).tmp.sc3`, puts the city's own file name back (`vt+0x258`), then rotates `<city> (auto 1..N).sc3` (1 newest) or drops a byte-identical save; it never makes the post-save "clean" call, so the game still asks to save on quit. Both run only from the PeekMessage/GetMessage pump hook on the game thread; thread 0 only raises a once-a-second flag. It waits while the city lock (`city+0x144`) is held (dialogs, loads), for 20 s after that lock clears, while a mouse button is held, or while a text field has focus. `[game] speed_keys = 1`, `autosave_minutes = 10` (0 = off, 1–1440; the panel offers Off/5/10/15/30/60), `autosave_slots = 3` (1–9); `SC3K_SPEED_KEYS`, `SC3K_AUTOSAVE_MINUTES`, `SC3K_AUTOSAVE_SLOTS`. Covered by `selftest_autosave` (built and run by `test_mods.sh`).
+- **Log file:** when stderr is `/dev/null` (a Finder or Dock launch), the host writes it to `~/Library/Logs/Te Taone 3000/latest.log` and keeps the previous run as `previous.log`; a terminal, pipe or file redirect is left alone.
 - **App icon:** `assets/TeTaone3000.icns` (original artwork), rebuilt from a PNG with `bash tools/make_icns.sh <input.png> assets/TeTaone3000.icns`.
 
 ## Prerequisites
@@ -105,11 +107,12 @@ Environment variables (each overrides the matching `sc3k_native_settings.ini` ke
 | `SC3K_METALFX_UI=nearest` | Skip the MetalFX scaler for the whole frame |
 | `SC3K_MODERN_CAMERA`, `SC3K_CAMERA_SPEED`, `SC3K_CAMERA_DRAG_DIV`, `SC3K_CAMERA_DEADZONE`, `SC3K_OVERSCROLL`, `SC3K_EDGE_SLIDE`, `SC3K_ARROWS_KEEP` | Camera |
 | `SC3K_BIG_CITY`, `SC3K_MAP_SIZE`, `SC3K_SIM_SCROLL`, `SC3K_SIM_CLOCK_MS`, `SC3K_SIREN_FIX`, `SC3K_LV_FIX`, `SC3K_NO_CHURN`, `SC3K_SPR_BUDGET`, `SC3K_SPR_SLEEP_US`, `SC3K_HWY_SPEED`, `SC3K_NOPAUSE` | City & simulation mods |
+| `SC3K_SPEED_KEYS`, `SC3K_AUTOSAVE_MINUTES`, `SC3K_AUTOSAVE_SLOTS` | `P` / `1`–`4` keys, autosave interval (0 = off) and rolling copies |
 | `SC3K_AUDIO`, `SC3K_AUDIO_VOLUME` | Audio |
 | `SC3K_SKIP_INTRO`, `SC3K_HEADLESS`, `SC3K_PERF=1` | Runtime and diagnostics |
 | `SC3K_DUMP_FRAMES=<list>`, `SC3K_DUMP_DIR=<dir>` | Frame capture (`all`, `N`, `N-M`, comma separated) |
 
-Defaults (from `src/runtime/sc3k_config.c`): `scale_mode=sharp`, `fps_cap=auto`, `start_w/h=1024×768`, `sharpness=0.55`, `glyph_mode=vector`, `modern_camera=1`, `scroll_speed=24`, `drag_divisor=3`, `drag_deadzone=4`, `overscroll=75`, `big_city_enabled=1`, `big_city_size=512`, `sim_clock_ms=50`, `sim_lv_wrap_fix=1`, `sim_siren_fix=0`, `sim_no_churn=0`, `spr_budget=40`, `spr_sleep_us=1000`, `hwy_speed=1.5`, `sim_nopause=0`, `audio volume=0.85`.
+Defaults (from `src/runtime/sc3k_config.c`): `scale_mode=sharp`, `fps_cap=auto`, `start_w/h=1024×768`, `sharpness=0.55`, `glyph_mode=vector`, `modern_camera=1`, `scroll_speed=24`, `drag_divisor=3`, `drag_deadzone=4`, `overscroll=75`, `big_city_enabled=1`, `big_city_size=512`, `sim_clock_ms=50`, `sim_lv_wrap_fix=1`, `sim_siren_fix=0`, `sim_no_churn=0`, `sim_sandbox=0`, `sim_gentle=0`, `sim_gentle_share=25`, `spr_budget=40`, `spr_sleep_us=1000`, `hwy_speed=1.5`, `sim_nopause=0`, `speed_keys=1`, `autosave_minutes=10`, `autosave_slots=3`, `audio volume=0.85`.
 
 ## Tests
 
@@ -138,7 +141,7 @@ otool -L work/build/TeTaone3000.app/Contents/MacOS/TeTaone3000
 python3 third_party/pcrecomp/tools/audit_repo.py .
 
 # Every engine hook applied to work/lifted/
-python3 tools/sc3k_hooks.py --verify      # expect: all 132 hooks applied in 26 shard(s)
+python3 tools/sc3k_hooks.py --verify      # expect: all 148 hooks applied in 26 shard(s)
 ```
 
 ## Packaging internals

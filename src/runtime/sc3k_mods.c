@@ -1,3 +1,4 @@
+/* Adapted from nanofives/sc3kre re/harness/src/sc3simrun.c (MIT). */
 /* Engine mods called from the lifted shards (tools/sc3k_hooks.py puts the calls in). They run on a guest
  * thread inside lifted code, so the machine lock already serialises them; guest memory is reached only
  * through MEM*, never host pointers. Addresses are dense-rebased VAs (work/lifted/dense_layout.json). */
@@ -698,6 +699,108 @@ uint32_t sc3k_mod_dstr256_clamp(uint32_t n) {
 
 uint32_t sc3k_mod_churn_value(uint32_t kind, uint32_t orig) {
     return kind == 0u && sc3k_mod_no_churn_enabled() ? 0u : orig;
+}
+
+typedef struct {
+    int8_t net, demand, min, max, x;
+    uint32_t no_service;
+} abandon_roll_t;
+
+static const abandon_roll_t g_abandon_rolls[6] = {
+    {0, 0, 0, 0, 0, 0x00B58014u},       {0, 0, 0, 0, 0, 0x00B5753Cu},       {0, 0, 0, 0, -0x40, 0x00B576CCu},
+    {-0x38, -0x18, -0x50, -0x54, 0, 0}, {-0x34, -0x18, -0x50, -0x54, 0, 0}, {-0x38, -0x24, -0x64, -0x68, -0x40, 0},
+};
+static const int8_t g_abandon_posts[7] = {0, 0x0B, 0, 0x0B, -1, -1, -1};
+static uint32_t g_abandon_would_roll, g_abandon_would_post, g_abandon_would_farm;
+static uint32_t g_abandon_blocked_roll, g_abandon_blocked_post, g_abandon_blocked_farm, g_abandon_log_tick;
+static void abandon_log(void) {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("SC3K_PERF") != NULL || getenv("SC3K_TRACE_ABANDON") != NULL;
+    if (!trace) return;
+    const uint32_t now = hle_ticks_ms();
+    if (now - g_abandon_log_tick < 60000u) return;
+    g_abandon_log_tick = now;
+    fprintf(stderr, "[sim] abandonment counters: would roll/post/farm %u/%u/%u; blocked %u/%u/%u\n",
+            g_abandon_would_roll, g_abandon_would_post, g_abandon_would_farm, g_abandon_blocked_roll,
+            g_abandon_blocked_post, g_abandon_blocked_farm);
+}
+
+int sc3k_mod_abandon_gentle_hold(int32_t raw, int32_t min, int32_t max, int share) {
+    if (share < 0) share = 0;
+    if (share > 100) share = 100;
+    if (share == 0 || max < min) return 0;
+    const int64_t line = (int64_t)min + ((int64_t)max - min) * share / 100;
+    return (int64_t)raw >= line;
+}
+
+static int32_t frame_i32(int8_t off) {
+    return (int32_t)MEM32((uint32_t)((int64_t)(int32_t)g_ebp + off));
+}
+
+uint32_t sc3k_mod_abandon_roll(uint32_t site, uint32_t orig) {
+    if (site >= 6u) return orig;
+    const sc3k_config_t *c = cfg();
+    const int sandbox = c->sim_sandbox != 0;
+    const int gentle = site >= 3u && c->sim_gentle;
+    abandon_log();
+    const abandon_roll_t *r = &g_abandon_rolls[site];
+    if (r->x && hle_vm_readable_bytes((uint32_t)((int64_t)(int32_t)g_ebp + r->x)) < 4u) return orig;
+    const uint32_t x = r->x ? MEM32((uint32_t)((int64_t)(int32_t)g_ebp + r->x)) : g_ebx;
+    if (!x) return orig;
+    if (site < 3u) {
+        if (hle_vm_readable_bytes(r->no_service) < 4u || orig >= MEM32(r->no_service) / x) return orig;
+    } else {
+        if (x > INT32_MAX) return orig;
+        const uint32_t net_va = (uint32_t)((int64_t)(int32_t)g_ebp + r->net);
+        if (hle_vm_readable_bytes(net_va) < 4u) return orig;
+        const int32_t net = frame_i32(r->net);
+        const int64_t threshold = -((int64_t)net / (int32_t)x);
+        if ((int32_t)orig >= threshold) return orig;
+    }
+    g_abandon_would_roll++;
+    if (sandbox) {
+        g_abandon_blocked_roll++;
+        abandon_log();
+        return site < 3u ? UINT32_MAX : INT32_MAX;
+    }
+    if (!gentle) return orig;
+    if (hle_vm_readable_bytes(g_ebp + (uint32_t)(int32_t)r->demand) < 4u ||
+        hle_vm_readable_bytes(g_ebp + (uint32_t)(int32_t)r->min) < 4u ||
+        hle_vm_readable_bytes(g_ebp + (uint32_t)(int32_t)r->max) < 4u)
+        return orig;
+    const int32_t raw = frame_i32(r->demand), min = frame_i32(r->min), max = frame_i32(r->max);
+    if (!sc3k_mod_abandon_gentle_hold(raw, min, max, c->sim_gentle_share)) return orig;
+    g_abandon_blocked_roll++;
+    abandon_log();
+    return INT32_MAX;
+}
+
+int sc3k_mod_abandon_post(uint32_t site) {
+    if (site >= 7u || hle_vm_readable_bytes(g_esp + 8u) < 4u) return 0;
+    const uint32_t flags = MEM32(g_esp + 8u);
+    if (!(flags & 2u)) return 0;
+    g_abandon_would_post++;
+    abandon_log();
+    if (!cfg()->sim_sandbox) return 0;
+    g_abandon_blocked_post++;
+    const int8_t off = g_abandon_posts[site];
+    if (off && hle_vm_readable_bytes((uint32_t)((int64_t)(int32_t)g_ebp + off)) &&
+        MEM8((uint32_t)((int64_t)(int32_t)g_ebp + off))) {
+        MEM32(g_esp + 8u) = (flags & ~3u) | 1u;
+        return 0;
+    }
+    abandon_log();
+    return 1;
+}
+
+int sc3k_mod_abandon_farm(uint32_t site) {
+    (void)site;
+    g_abandon_would_farm++;
+    abandon_log();
+    if (!cfg()->sim_sandbox) return 0;
+    g_abandon_blocked_farm++;
+    abandon_log();
+    return 1;
 }
 
 #define SIREN_VEHICLES 256u

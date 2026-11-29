@@ -193,6 +193,12 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->spr_sleep_us = 1000;
     cfg->hwy_speed = 1.5f;
     cfg->sim_nopause = 0;
+    cfg->sim_sandbox = 0;
+    cfg->sim_gentle = 0;
+    cfg->sim_gentle_share = 25;
+    cfg->speed_keys = 1;
+    cfg->autosave_minutes = 10;
+    cfg->autosave_slots = 3;
 }
 
 void sc3k_config_apply_preset(sc3k_config_t *cfg, sc3k_preset_t preset) {
@@ -257,7 +263,7 @@ sc3k_config_t *sc3k_config_global(void) {
     return &g_cfg;
 }
 
-enum { SEC_NONE, SEC_GRAPHICS, SEC_CAMERA, SEC_MODS, SEC_AUDIO, SEC_RUNTIME, SEC_DIAGNOSTICS };
+enum { SEC_NONE, SEC_GRAPHICS, SEC_CAMERA, SEC_MODS, SEC_AUDIO, SEC_RUNTIME, SEC_DIAGNOSTICS, SEC_GAME };
 
 static void set_hud_scale(sc3k_config_t *cfg, const char *v) {
     float f;
@@ -359,6 +365,23 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
         } else if (!strcasecmp(key, "sim_nopause")) {
             i = parse_bool(v);
             if (i >= 0) cfg->sim_nopause = i;
+        } else if (!strcasecmp(key, "sim_sandbox")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->sim_sandbox = i;
+        } else if (!strcasecmp(key, "sim_gentle")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->sim_gentle = i;
+        } else if (!strcasecmp(key, "sim_gentle_share")) {
+            if (parse_int(v, 0, 100, &i)) cfg->sim_gentle_share = i;
+        }
+    } else if (sec == SEC_GAME) {
+        if (!strcasecmp(key, "speed_keys")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->speed_keys = i;
+        } else if (!strcasecmp(key, "autosave_minutes")) {
+            if (parse_int(v, 0, 1440, &i)) cfg->autosave_minutes = i;
+        } else if (!strcasecmp(key, "autosave_slots")) {
+            if (parse_int(v, 1, 9, &i)) cfg->autosave_slots = i;
         }
     } else if (sec == SEC_AUDIO) {
         if (!strcasecmp(key, "enabled") || !strcasecmp(key, "audio")) {
@@ -407,6 +430,7 @@ static int section_of(const char *s) {
     if (!strcasecmp(s, "camera")) return SEC_CAMERA;
     if (!strcasecmp(s, "mods")) return SEC_MODS;
     if (!strcasecmp(s, "audio")) return SEC_AUDIO;
+    if (!strcasecmp(s, "game")) return SEC_GAME;
     if (!strcasecmp(s, "runtime")) return SEC_RUNTIME;
     if (!strcasecmp(s, "diagnostics")) return SEC_DIAGNOSTICS;
     return SEC_NONE;
@@ -502,6 +526,9 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 "spr_sleep_us = %d\n"
                 "hwy_speed = %.2f\n"
                 "sim_nopause = %d\n"
+                "sim_sandbox = %d\n"
+                "sim_gentle = %d\n"
+                "sim_gentle_share = %d\n"
                 "\n"
                 "[audio]\n"
                 "enabled = %d\n"
@@ -525,9 +552,13 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 cfg->camera_edge_slide ? 1 : 0, cfg->camera_arrows_keep ? 1 : 0, cfg->big_city_enabled ? 1 : 0,
                 cfg->big_city_size, cfg->sim_run_while_scrolling ? 1 : 0, cfg->sim_clock_ms, cfg->sim_siren_fix ? 1 : 0,
                 cfg->sim_lv_wrap_fix ? 1 : 0, cfg->sim_no_churn ? 1 : 0, (double)cfg->spr_budget, cfg->spr_sleep_us,
-                (double)cfg->hwy_speed, cfg->sim_nopause ? 1 : 0, cfg->audio_enabled ? 1 : 0, (double)cfg->audio_volume,
-                cfg->potato ? 1 : 0, cfg->skip_intro ? 1 : 0, cfg->headless ? 1 : 0, cfg->perf_hud ? 1 : 0,
-                cfg->permissive ? 1 : 0, cfg->dump_frames, cfg->dump_dir) < 0;
+                (double)cfg->hwy_speed, cfg->sim_nopause ? 1 : 0, cfg->sim_sandbox ? 1 : 0, cfg->sim_gentle ? 1 : 0,
+                cfg->sim_gentle_share, cfg->audio_enabled ? 1 : 0, (double)cfg->audio_volume, cfg->potato ? 1 : 0,
+                cfg->skip_intro ? 1 : 0, cfg->headless ? 1 : 0, cfg->perf_hud ? 1 : 0, cfg->permissive ? 1 : 0,
+                cfg->dump_frames, cfg->dump_dir) < 0;
+    if (fprintf(f, "\n[game]\nspeed_keys = %d\nautosave_minutes = %d\nautosave_slots = %d\n", cfg->speed_keys ? 1 : 0,
+                cfg->autosave_minutes, cfg->autosave_slots) < 0)
+        bad = 1;
     if (fflush(f) != 0) bad = 1;
     if (fsync(fileno(f)) != 0) bad = 1;
     if (fclose(f) != 0) bad = 1;
@@ -587,6 +618,12 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         {"SC3K_SPR_SLEEP_US", SEC_MODS, "spr_sleep_us"},
         {"SC3K_HWY_SPEED", SEC_MODS, "hwy_speed"},
         {"SC3K_NOPAUSE", SEC_MODS, "sim_nopause"},
+        {"SC3K_SIM_SANDBOX", SEC_MODS, "sim_sandbox"},
+        {"SC3K_SIM_GENTLE", SEC_MODS, "sim_gentle"},
+        {"SC3K_SIM_GENTLE_SHARE", SEC_MODS, "sim_gentle_share"},
+        {"SC3K_SPEED_KEYS", SEC_GAME, "speed_keys"},
+        {"SC3K_AUTOSAVE_MINUTES", SEC_GAME, "autosave_minutes"},
+        {"SC3K_AUTOSAVE_SLOTS", SEC_GAME, "autosave_slots"},
         {"SC3K_SCALE_MODE", SEC_GRAPHICS, "scale_mode"},
         {"SC3K_RETINA_SCALE", SEC_GRAPHICS, "retina_scale"},
         {"SC3K_FPS_CAP", SEC_GRAPHICS, "fps_cap"},

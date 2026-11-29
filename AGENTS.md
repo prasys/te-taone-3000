@@ -9,7 +9,7 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
    `python3 third_party/pcrecomp/tools/audit_repo.py .` (in-repo copy of the staghorn tool)
 3. **Clean-Room Boundaries (`dxwrapper` & `sc3kre`):**
    - `/Users/pradeesh/Downloads/` is strictly read-only. All extracted game files live in `work/game/`.
-   - `work/refs/sc3kre/` (`nanofives/sc3kre`, MIT) is an analysis/behavior reference only; NEVER vendor third-party LGPL `sc3k-gzcom-dll` headers or copy Windows DLL-injection/patch-cave code. Always translate `sc3kre` `0x1000xxxx` addresses to `module + RVA` + our dense rebase base.
+   - `work/refs/sc3kre/` (`nanofives/sc3kre`, MIT) may be adapted as an upstream: retain the full MIT notice in `THIRD_PARTY.md` and add `Adapted from nanofives/sc3kre <file> (MIT)` to each file containing adapted code. Translate `0x1000xxxx` addresses to `module + RVA` + our dense rebase base, and express all behavior as native hooks/host code. NEVER copy Windows DLL-injection, patch-cave, Win32 thread/hook code, or vendor third-party LGPL `sc3k-gzcom-dll` headers.
    - `work/refs/dxwrapper/` (`elishacloud/dxwrapper`) is a DirectDraw semantic reference only; NEVER port D3D9 translation layers, Windows GDI hooks, or `DDrawCompat.ini` AppCompat hacks.
 4. **Reference Repo Read-Only:** Never modify anything inside `/Users/pradeesh/orca/workspaces/lego-lotr-recomp/`.
 
@@ -25,7 +25,7 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
   - `work/refs/sc3kre/` — read-only clone of `nanofives/sc3kre`
 - **Python RE venv (until local `.venv/` is provisioned):** `/Users/pradeesh/orca/workspaces/lego-lotr-recomp/staghorn/.venv/bin/python` (`pefile`, `capstone`, `unicorn`)
 - **macOS `pcrecomp` + `win32hle` + SDL3/Metal reference (read-only):** `/Users/pradeesh/orca/workspaces/lego-lotr-recomp/staghorn`
-- **Tracked first-party extras:** `LICENSE` (GNU GPLv3, `GPL-3.0-or-later`, first-party code; `third_party/pcrecomp/` stays MIT), `assets/TeTaone3000.icns` (original bundle icon, rebuilt by `tools/make_icns.sh <input.png> <output.icns>`), `tools/sc3k_hooks.py` (`132` fail-closed post-lift hooks in `26` shards, applied by `tools/run_lift.py`), `src/runtime/test_mods.sh` (engine mods, GPU glyphs, Modern Camera, hooked-shard verify + `arm64` compile), `tools/register_bundle.sh` (non-fatal post-build LaunchServices re-registration so the bundle icon shows).
+- **Tracked first-party extras:** `LICENSE` (GNU GPLv3, `GPL-3.0-or-later`, first-party code; `third_party/pcrecomp/` stays MIT), `assets/TeTaone3000.icns` (original bundle icon, rebuilt by `tools/make_icns.sh <input.png> <output.icns>`), `tools/sc3k_hooks.py` (`148` fail-closed post-lift hooks in `26` shards, applied by `tools/run_lift.py`), `src/runtime/test_mods.sh` (engine mods, GPU glyphs, Modern Camera, hooked-shard verify + `arm64` compile), `tools/register_bundle.sh` (non-fatal post-build LaunchServices re-registration so the bundle icon shows).
 
 ## Target Binary Facts (`work/game/Apps/`)
 
@@ -52,6 +52,7 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
   - `SC3K_SCALE_MODE=nearest|linear|metalfx` (default `nearest` / integer aspect-fit)
   - `SC3K_RETINA_SCALE=1|2|auto`, `SC3K_HUD_SCALE=auto|1.0..3.0`
   - `SC3K_POTATO=1` / `SC3K_PRESET=potato|balanced|quality`
+- **Game keys & Autosave:** `SC3K_SPEED_KEYS=0|1` (`P` pause, `1`-`4` speed via the game's own messages), `SC3K_AUTOSAVE_MINUTES=0..1440` (default `10`, `0` off), `SC3K_AUTOSAVE_SLOTS=1..9` (default `3`); `sc3k_autosave.c` runs the game's Save command only from the pump hook on the game thread.
 - **Diagnostics:** `SC3K_DUMP_FRAMES=<list>`, `SC3K_DUMP_DIR=<dir>`, `SC3K_PERF=1`
 
 ## macOS `arm64`, `win32hle` & Multi-DLL Pitfalls
@@ -83,7 +84,7 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
 - **Input via `hle_set_pump_hook`:** `sc3k_input.c` queues SDL3 events on the main thread behind its own short mutex and never takes the guest machine lock; the guest drains them from the pump hook when its message queue is empty.
 - **`ddraw.c` blit & `GetCaps` bounds:** fast 16bpp/8bpp colour-keyed `Blt` paths must start row pointers at the clipped column (`dl + x0`, `sl + x0`), never at a negative `dl`/`sl`. `GetCaps` rejects `dwSize < 4` with `DDERR_INVALIDPARAMS` and writes only fields inside `dwSize`. Both are covered by `selftest_multidll`.
 - **Frame tools:** `tools/inspect_frames.py --fail-blank <dir>` gates captures; `tools/ppm_to_png.py --out <png>` converts one frame and `--grid <png>` builds a contact sheet (`--out` takes exactly one input).
-- **Post-lift hooks are fail-closed:** `tools/run_lift.py` applies `tools/sc3k_hooks.py` to fresh shards; `python3 tools/sc3k_hooks.py --verify` must report `all 132 hooks applied in 26 shard(s)`. Hook bodies in `sc3k_mods.c` treat guest data as untrusted: bound reads with `hle_vm_readable_bytes`, do extent arithmetic in 64 bits, and fall back to the game's own value.
+- **Post-lift hooks are fail-closed:** `tools/run_lift.py` applies `tools/sc3k_hooks.py` to fresh shards; `python3 tools/sc3k_hooks.py --verify` must report `all 148 hooks applied in 26 shard(s)`. Hook bodies in `sc3k_mods.c` treat guest data as untrusted: bound reads with `hle_vm_readable_bytes`, do extent arithmetic in 64 bits, and fall back to the game's own value.
 - **Thread 0 never reads guest memory for glyphs:** `sc3k_glyphs.c` state is guarded by `g_glyph_mx` (ordered before the bridge lock); a live Settings refresh re-sends the primary VA the guest thread latched. TSan cannot run with `RECOMP_MEM_BASE` (its fixed block collides with TSan's shadow), so build TSan selftests without it.
 - **`clang-tidy` gate:** run through `tools/lint_cpp.sh --tidy --build-dir work/build` (matches files against `compile_commands.json` by real path, treats every warning as an error, and fails if no requested C file is in the database). Fix code rather than disabling checks in `.clang-tidy`.
 

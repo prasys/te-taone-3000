@@ -7,6 +7,7 @@
 #include <iterator>
 
 #include "sc3k_config.h"
+#include "sc3k_autosave.h"
 #include "sc3k_runtime.h"
 
 namespace {
@@ -40,6 +41,13 @@ constexpr Choice kFpsChoices[] = {{"Auto (match display)", SC3K_FPS_AUTO},
                                   {"120", 120},
                                   {"144", 144},
                                   {"240", 240}};
+constexpr Choice kAutosaveChoices[] = {{"Off", 0},
+                                       {"Every 5 minutes", 5},
+                                       {"Every 10 minutes", 10},
+                                       {"Every 15 minutes", 15},
+                                       {"Every 30 minutes", 30},
+                                       {"Every 60 minutes", 60}};
+constexpr Choice kAutosaveSlotChoices[] = {{"1", 1}, {"2", 2}, {"3", 3}, {"4", 4}, {"5", 5}, {"9", 9}};
 constexpr Choice kMapChoices[] = {{"256 (stock)", 256}, {"512", 512}, {"640", 640},
                                   {"768", 768},         {"896", 896}, {"1024", 1024}};
 constexpr Choice kResolutionChoices[] = {
@@ -64,11 +72,15 @@ NSString *ns(const char *s) {
     NSPopUpButton *_preset, *_scale, *_retina, *_fps, *_mapSize, *_resolution;
     NSTextField *_customWidth, *_customHeight;
     NSSlider *_sharpness, *_volume, *_scrollSpeed, *_dragDivisor, *_deadzone, *_overscroll, *_clock, *_sprBudget,
-        *_sprSleep, *_hwySpeed;
+        *_sprSleep, *_hwySpeed, *_gentleShare;
     NSTextField *_sharpnessLbl, *_volumeLbl, *_scrollSpeedLbl, *_dragDivisorLbl, *_deadzoneLbl, *_overscrollLbl,
-        *_clockLbl, *_sprBudgetLbl, *_sprSleepLbl, *_hwySpeedLbl;
+        *_clockLbl, *_sprBudgetLbl, *_sprSleepLbl, *_hwySpeedLbl, *_gentleShareLbl;
     NSButton *_fullscreen, *_gpuGlyphs, *_vectorGlyphs, *_gpuThread, *_perfHud, *_audio, *_modernCamera, *_edgeSlide,
-        *_arrowsKeep, *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth, *_noPause;
+        *_arrowsKeep, *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth, *_noPause,
+        *_simSandbox, *_simGentle;
+    NSPopUpButton *_autosaveMinutes, *_autosaveSlots;
+    NSButton *_speedKeys;
+    NSTextField *_autosaveStatus;
 }
 
 - (NSPopUpButton *)popup:(const Choice *)choices count:(size_t)n action:(SEL)action {
@@ -176,6 +188,7 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     _sprBudget = [self slider:0 max:200 label:&_sprBudgetLbl];
     _sprSleep = [self slider:0 max:20000 label:&_sprSleepLbl];
     _hwySpeed = [self slider:0.25 max:4 label:&_hwySpeedLbl];
+    _gentleShare = [self slider:0 max:100 label:&_gentleShareLbl];
     _fullscreen = [self check:"Fullscreen (⌘↩)"];
     _gpuGlyphs = [self check:"GPU HiDPI text"];
     _vectorGlyphs = [self check:"Vector text (redrawn at display resolution)"];
@@ -191,7 +204,13 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     _lvWrapFix = [self check:"Land value wrap fix"];
     _noChurn = [self check:"No building churn"];
     _noPause = [self check:"Keep simulation running under Budget and Preferences"];
+    _simSandbox = [self check:"Sandbox: prevent occupied buildings from abandoning"];
+    _simGentle = [self check:"Gentle demand abandonment"];
     _tickerSmooth = [self check:"Smooth ticker"];
+    _speedKeys = [self check:"P pauses; 1–4 set speed (Turtle, Llama, Cheetah, African Swallow)"];
+    _autosaveMinutes = [self popup:kAutosaveChoices count:std::size(kAutosaveChoices) action:@selector(changed:)];
+    _autosaveSlots = [self popup:kAutosaveSlotChoices count:std::size(kAutosaveSlotChoices) action:@selector(changed:)];
+    _autosaveStatus = note("No autosave yet.");
 
     NSView *display = [self grid:@[
         @[ label("Preset:"), _preset ],
@@ -235,6 +254,24 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
         @[ label("Sprite loader sleep (µs):"), [self row:_sprSleep label:_sprSleepLbl] ],
         @[ label("Highway car speed:"), [self row:_hwySpeed label:_hwySpeedLbl] ],
     ]];
+    NSView *simulation = [self grid:@[
+        @[ NSGridCell.emptyContentView, _simSandbox ],
+        @[ NSGridCell.emptyContentView, note("Sandbox can leave industrial demand stuck negative; off by default.") ],
+        @[ NSGridCell.emptyContentView, _simGentle ],
+        @[ label("Gentle demand share (%):"), [self row:_gentleShare label:_gentleShareLbl] ],
+    ]];
+    NSView *game = [self grid:@[
+        @[ NSGridCell.emptyContentView, _speedKeys ],
+        @[ NSGridCell.emptyContentView, note("The keys are left alone while you type in a text field.") ],
+        @[ label("Autosave:"), _autosaveMinutes ],
+        @[ label("Autosave files kept:"), _autosaveSlots ],
+        @[
+            NSGridCell.emptyContentView,
+            note("Saved next to the city as \"<city> (auto 1).sc3\" (newest) and up. Your own city file is never "
+                 "overwritten. Waits while a dialog is open, a mouse button is held or you are typing.")
+        ],
+        @[ label("Last autosave:"), _autosaveStatus ],
+    ]];
     NSView *audio = [self grid:@[
         @[ NSGridCell.emptyContentView, _audio ],
         @[ label("Volume:"), [self row:_volume label:_volumeLbl] ],
@@ -244,7 +281,9 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     [tabs addTabViewItem:tab(@"Display", display)];
     [tabs addTabViewItem:tab(@"Camera", camera)];
     [tabs addTabViewItem:tab(@"City & Sim", city)];
+    [tabs addTabViewItem:tab(@"Simulation", simulation)];
     [tabs addTabViewItem:tab(@"Performance", performance)];
+    [tabs addTabViewItem:tab(@"Game", game)];
     [tabs addTabViewItem:tab(@"Audio", audio)];
     tabs.translatesAutoresizingMaskIntoConstraints = NO;
 
@@ -277,6 +316,14 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
         [buttons.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-16],
     ]];
     [_panel center];
+    __weak SC3KUI *weak = self;
+    [NSTimer scheduledTimerWithTimeInterval:2.0
+                                    repeats:YES
+                                      block:^(NSTimer *t) {
+                                        (void)t;
+                                        SC3KUI *ui = weak;
+                                        if (ui && ui->_panel.visible) [ui refreshAutosaveStatus];
+                                      }];
 }
 
 static void select_tag(NSPopUpButton *b, int value) {
@@ -307,6 +354,13 @@ static int is_on(NSButton *b) {
     _sprBudgetLbl.stringValue = [NSString stringWithFormat:@"%.1f", _sprBudget.doubleValue];
     _sprSleepLbl.stringValue = [NSString stringWithFormat:@"%d µs", (int)std::lround(_sprSleep.doubleValue)];
     _hwySpeedLbl.stringValue = [NSString stringWithFormat:@"%.2f×", _hwySpeed.doubleValue];
+    _gentleShareLbl.stringValue = [NSString stringWithFormat:@"%d%%", (int)std::lround(_gentleShare.doubleValue)];
+}
+
+- (void)refreshAutosaveStatus {
+    char line[384];
+    sc3k_autosave_status(line, sizeof line);
+    _autosaveStatus.stringValue = ns(line);
 }
 
 - (void)syncFromConfig {
@@ -333,6 +387,7 @@ static int is_on(NSButton *b) {
     _sprBudget.doubleValue = c->spr_budget;
     _sprSleep.doubleValue = c->spr_sleep_us;
     _hwySpeed.doubleValue = c->hwy_speed;
+    _gentleShare.integerValue = c->sim_gentle_share;
     set_check(_fullscreen, sc3k_host_is_fullscreen());
     set_check(_tickerSmooth, c->ticker_smooth);
     set_check(_gpuGlyphs, c->gpu_glyphs);
@@ -349,6 +404,13 @@ static int is_on(NSButton *b) {
     set_check(_lvWrapFix, c->sim_lv_wrap_fix);
     set_check(_noChurn, c->sim_no_churn);
     set_check(_noPause, c->sim_nopause);
+    set_check(_simSandbox, c->sim_sandbox);
+    set_check(_simGentle, c->sim_gentle);
+    set_check(_speedKeys, c->speed_keys);
+    select_tag(_autosaveMinutes, c->autosave_minutes);
+    select_tag(_autosaveSlots, c->autosave_slots);
+    [self refreshAutosaveStatus];
+    _gentleShare.enabled = c->sim_gentle != 0;
     BOOL cam = c->modern_camera != 0;
     for (NSControl *v in @[ _scrollSpeed, _dragDivisor, _deadzone, _overscroll, _edgeSlide, _arrowsKeep ])
         v.enabled = cam;
@@ -390,6 +452,12 @@ static int is_on(NSButton *b) {
     c->sim_lv_wrap_fix = is_on(_lvWrapFix);
     c->sim_no_churn = is_on(_noChurn);
     c->sim_nopause = is_on(_noPause);
+    c->sim_sandbox = is_on(_simSandbox);
+    c->sim_gentle = is_on(_simGentle);
+    c->sim_gentle_share = (int)std::lround(_gentleShare.doubleValue);
+    c->speed_keys = is_on(_speedKeys);
+    c->autosave_minutes = (int)_autosaveMinutes.selectedTag;
+    c->autosave_slots = (int)_autosaveSlots.selectedTag;
 }
 
 /* Every change is written through and applied live, so there is no unsaved state to lose. */
@@ -408,6 +476,7 @@ static int is_on(NSButton *b) {
         select_tag(_resolution, -2);
     }
     [self readIntoConfig];
+    _gentleShare.enabled = sc3k_config_global()->sim_gentle != 0;
     [self commit];
 }
 

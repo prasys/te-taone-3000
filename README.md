@@ -50,9 +50,11 @@ The game plays as it always did, with a few extra controls.
 | Zoom | Mouse wheel or trackpad scroll |
 | Pan sideways | Scroll sideways (trackpad swipe or tilt wheel) |
 | Fullscreen | `Cmd`+`Return`, `Alt`+`Return` or `F11` |
+| Pause / resume | `P` |
+| Game speed | `1` Turtle, `2` Llama, `3` Cheetah, `4` African Swallow |
 | Settings | `Cmd`+`,` |
 
-The keyboard camera is switched off while you type in a text box, so typing a city name works as normal.
+The keyboard camera and the `P` / `1`–`4` keys are switched off while you type in a text box, so typing a city name works as normal.
 
 ### Settings tour
 
@@ -88,10 +90,22 @@ Press `Cmd`+`,`, or choose **Settings…** in the app menu. Changes apply straig
 - **No building churn:** stops buildings being abandoned and rebuilt over and over.
 - **Keep simulation running under Budget and Preferences:** the city no longer pauses while those windows are open. The Query window still pauses the game.
 
+**Simulation**
+
+- **Sandbox:** prevents occupied residential, commercial and industrial buildings from abandoning; farms are preserved too. Sandbox can leave industrial demand stuck negative, so it is off by default.
+- **Gentle demand abandonment:** negative demand can abandon a building only while the demand bar is in its bottom share. The default share is 25%.
+
 **Performance**
 
 - **Sprite loader budget** and **Sprite loader sleep (µs):** how quickly buildings and sprites load in. The defaults (40 and 1000) are tuned for speed. Setting either to 0 restores the stock behaviour.
 - **Highway car speed:** how fast cars drive on highways (default 1.5×).
+
+**Game**
+
+- **P pauses; 1–4 set speed (Turtle, Llama, Cheetah, African Swallow):** the pause and speed keys above. Untick it to give the keys back to the game.
+- **Autosave:** saves your city every 5, 10 (default), 15, 30 or 60 minutes, or **Off**. It uses the game's own Save and never overwrites your city file: the copies are named `<city> (auto 1).sc3` (newest), `(auto 2)` and so on, next to your city, and you load them with **Load City** like any other city. An autosave waits while a dialog is open, a mouse button is held or you are typing, and for 20 seconds after a city loads. The game pauses for about a second while it writes.
+- **Autosave files kept:** how many rolling copies to keep (default 3); the oldest is replaced.
+- **Last autosave:** what the last autosave did.
 
 **Audio**
 
@@ -109,7 +123,7 @@ Press `Cmd`+`,`, or choose **Settings…** in the app menu. Changes apply straig
 
 **The packer says a tool is missing.** Run the command it prints, usually `brew install cmake ninja sdl3 innoextract` or `xcode-select --install`, then run the packer again.
 
-**Where are the logs?** The app does not write a log file. To see its messages, start it from Terminal: `~/Applications/"Te Tāone 3000.app"/Contents/MacOS/TeTaone3000`. Setting `SC3K_PERF=1` adds frame statistics.
+**Where are the logs?** When you open the app from Finder or the Dock, it writes its messages to `~/Library/Logs/Te Taone 3000/latest.log`; the run before is kept as `previous.log`. Started from Terminal (`~/Applications/"Te Tāone 3000.app"/Contents/MacOS/TeTaone3000`), it prints them there instead. Setting `SC3K_PERF=1` adds frame statistics.
 
 **How do I reset my settings?** Quit the game and delete `~/Library/Application Support/Te Taone 3000/sc3k_native_settings.ini`. Or use **Restore Defaults** in Settings. Your saved cities are kept.
 

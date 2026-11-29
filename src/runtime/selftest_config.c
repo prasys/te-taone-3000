@@ -26,16 +26,49 @@ static int nearf(float a, float b) {
 
 static void clear_env(void) {
     static const char *const vars[] = {
-        "SC3K_PRESET",          "SC3K_POTATO",          "SC3K_SCALE_MODE",    "SC3K_RETINA_SCALE",
-        "SC3K_FPS_CAP",         "SC3K_HUD_SCALE",       "SC3K_SKIP_INTRO",    "SC3K_HEADLESS",
-        "SC3K_AUDIO",           "SC3K_AUDIO_VOLUME",    "SC3K_PERF",          "SC3K_PERMISSIVE",
-        "SC3K_START_W",         "SC3K_START_H",         "SC3K_DUMP_FRAMES",   "SC3K_DUMP_DIR",
-        "SC3K_FULLSCREEN",      "SC3K_SHARPNESS",       "SC3K_GPU_GLYPHS",    "SC3K_GLYPH_MODE",
-        "SC3K_GPU_THREAD",      "SC3K_TICKER_SMOOTH",   "SC3K_MODERN_CAMERA", "SC3K_CAMERA_SPEED",
-        "SC3K_CAMERA_DRAG_DIV", "SC3K_CAMERA_DEADZONE", "SC3K_OVERSCROLL",    "SC3K_EDGE_SLIDE",
-        "SC3K_ARROWS_KEEP",     "SC3K_BIG_CITY",        "SC3K_MAP_SIZE",      "SC3K_SIM_SCROLL",
-        "SC3K_SIM_CLOCK_MS",    "SC3K_SIREN_FIX",       "SC3K_LV_FIX",        "SC3K_NO_CHURN",
-        "SC3K_SPR_BUDGET",      "SC3K_SPR_SLEEP_US",    "SC3K_HWY_SPEED",     "SC3K_NOPAUSE",
+        "SC3K_PRESET",
+        "SC3K_POTATO",
+        "SC3K_SCALE_MODE",
+        "SC3K_RETINA_SCALE",
+        "SC3K_FPS_CAP",
+        "SC3K_HUD_SCALE",
+        "SC3K_SKIP_INTRO",
+        "SC3K_HEADLESS",
+        "SC3K_AUDIO",
+        "SC3K_AUDIO_VOLUME",
+        "SC3K_PERF",
+        "SC3K_PERMISSIVE",
+        "SC3K_START_W",
+        "SC3K_START_H",
+        "SC3K_DUMP_FRAMES",
+        "SC3K_DUMP_DIR",
+        "SC3K_FULLSCREEN",
+        "SC3K_SHARPNESS",
+        "SC3K_GPU_GLYPHS",
+        "SC3K_GLYPH_MODE",
+        "SC3K_GPU_THREAD",
+        "SC3K_TICKER_SMOOTH",
+        "SC3K_MODERN_CAMERA",
+        "SC3K_CAMERA_SPEED",
+        "SC3K_CAMERA_DRAG_DIV",
+        "SC3K_CAMERA_DEADZONE",
+        "SC3K_OVERSCROLL",
+        "SC3K_EDGE_SLIDE",
+        "SC3K_ARROWS_KEEP",
+        "SC3K_BIG_CITY",
+        "SC3K_MAP_SIZE",
+        "SC3K_SIM_SCROLL",
+        "SC3K_SIM_CLOCK_MS",
+        "SC3K_SIREN_FIX",
+        "SC3K_LV_FIX",
+        "SC3K_NO_CHURN",
+        "SC3K_SPR_BUDGET",
+        "SC3K_SPR_SLEEP_US",
+        "SC3K_HWY_SPEED",
+        "SC3K_NOPAUSE",
+        "SC3K_SIM_SANDBOX",
+        "SC3K_SIM_GENTLE",
+        "SC3K_SIM_GENTLE_SHARE",
     };
     for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
         unsetenv(vars[i]);
@@ -76,6 +109,7 @@ static void check_defaults(void) {
     CHECK(nearf(c.hwy_speed, 1.5f) && c.sim_nopause == 0, "default highway speed and nopause");
     CHECK(c.sim_siren_fix == 0 && c.sim_lv_wrap_fix == 1, "default siren fix off pending live verification; LV fix on");
     CHECK(c.sim_no_churn == 0, "default sim_no_churn 0");
+    CHECK(c.sim_sandbox == 0 && c.sim_gentle == 0 && c.sim_gentle_share == 25, "default abandonment options");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_CUSTOM, "auto fps means default is CUSTOM");
 }
 
@@ -288,6 +322,9 @@ static void check_env_camera_mods(void) {
     setenv("SC3K_SPR_SLEEP_US", "750", 1);
     setenv("SC3K_HWY_SPEED", "2.25", 1);
     setenv("SC3K_NOPAUSE", "1", 1);
+    setenv("SC3K_SIM_SANDBOX", "1", 1);
+    setenv("SC3K_SIM_GENTLE", "1", 1);
+    setenv("SC3K_SIM_GENTLE_SHARE", "40", 1);
     sc3k_config_apply_env(&c);
     CHECK(c.fullscreen == 1, "SC3K_FULLSCREEN applied");
     CHECK(nearf(c.sharpness, 0.9f), "SC3K_SHARPNESS applied");
@@ -307,6 +344,7 @@ static void check_env_camera_mods(void) {
     CHECK(c.sim_siren_fix == 0 && c.sim_lv_wrap_fix == 0 && c.sim_no_churn == 1, "sim fixes applied");
     CHECK(nearf(c.spr_budget, 75.0f) && c.spr_sleep_us == 750, "sprite loader environment tuning");
     CHECK(nearf(c.hwy_speed, 2.25f) && c.sim_nopause == 1, "highway/nopause environment settings");
+    CHECK(c.sim_sandbox == 1 && c.sim_gentle == 1 && c.sim_gentle_share == 40, "abandonment environment settings");
 
     clear_env();
     sc3k_config_defaults(&c);
@@ -440,6 +478,9 @@ static void check_ini_roundtrip(void) {
     c.spr_sleep_us = 600;
     c.hwy_speed = 2.0f;
     c.sim_nopause = 1;
+    c.sim_sandbox = 1;
+    c.sim_gentle = 1;
+    c.sim_gentle_share = 40;
     snprintf(c.dump_frames, sizeof c.dump_frames, "1,4-6");
     snprintf(c.dump_dir, sizeof c.dump_dir, "/tmp/sc3k-dump");
     CHECK(sc3k_config_save(&c, dir) == 0, "save ini succeeds");
@@ -474,6 +515,8 @@ static void check_ini_roundtrip(void) {
     CHECK(loaded.sim_siren_fix == 0 && loaded.sim_lv_wrap_fix == 0 && loaded.sim_no_churn == 1, "round-trip sim fixes");
     CHECK(nearf(loaded.spr_budget, 55.0f) && loaded.spr_sleep_us == 600, "round-trip sprite loader tuning");
     CHECK(nearf(loaded.hwy_speed, 2.0f) && loaded.sim_nopause == 1, "round-trip highway/nopause");
+    CHECK(loaded.sim_sandbox == 1 && loaded.sim_gentle == 1 && loaded.sim_gentle_share == 40,
+          "round-trip abandonment settings");
     CHECK(sc3k_config_detect_preset(&loaded) == SC3K_PRESET_CUSTOM, "saved custom window detects CUSTOM");
 
     sc3k_config_t stale;
@@ -526,8 +569,58 @@ static void check_ini_roundtrip(void) {
     CHECK(access(dir, F_OK) != 0, "temporary config dir removed");
 }
 
+/* [game]: P / 1-4 keys and the rolling autosave, through defaults, env, ini round-trip and range checks. */
+static void check_game_settings(void) {
+    static const char *const vars[] = {"SC3K_SPEED_KEYS", "SC3K_AUTOSAVE_MINUTES", "SC3K_AUTOSAVE_SLOTS"};
+    sc3k_config_t c;
+    sc3k_config_defaults(&c);
+    CHECK(c.speed_keys == 1 && c.autosave_minutes == 10 && c.autosave_slots == 3, "default speed keys, 10 min x 3");
+    setenv("SC3K_SPEED_KEYS", "0", 1);
+    setenv("SC3K_AUTOSAVE_MINUTES", "1", 1);
+    setenv("SC3K_AUTOSAVE_SLOTS", "5", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.speed_keys == 0 && c.autosave_minutes == 1 && c.autosave_slots == 5, "game environment settings");
+    setenv("SC3K_AUTOSAVE_MINUTES", "1441", 1);
+    setenv("SC3K_AUTOSAVE_SLOTS", "0", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.autosave_minutes == 1 && c.autosave_slots == 5, "out-of-range autosave environment ignored");
+    setenv("SC3K_AUTOSAVE_MINUTES", "0", 1);
+    setenv("SC3K_AUTOSAVE_SLOTS", "10", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.autosave_minutes == 0 && c.autosave_slots == 5, "autosave 0 = off accepted, 10 slots rejected");
+    for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
+        unsetenv(vars[i]);
+
+    char dir_tmpl[] = "/tmp/sc3k-cfg-game.XXXXXX";
+    char *dir = mkdtemp(dir_tmpl);
+    CHECK(dir != NULL, "game mkdtemp succeeds");
+    if (!dir) return;
+    c.autosave_minutes = 30, c.autosave_slots = 9;
+    CHECK(sc3k_config_save(&c, dir) == 0, "save game settings");
+    sc3k_config_t loaded;
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load game settings");
+    CHECK(loaded.speed_keys == 0 && loaded.autosave_minutes == 30 && loaded.autosave_slots == 9,
+          "round-trip game settings");
+    char ini_path[512];
+    snprintf(ini_path, sizeof ini_path, "%s/%s", dir, SC3K_CONFIG_FILE);
+    FILE *f = fopen(ini_path, "w");
+    if (f) {
+        fprintf(f, "[game]\nspeed_keys = maybe\nautosave_minutes = -5\nautosave_slots = 12\n"
+                   "[mods]\nautosave_minutes = 15\n");
+        fclose(f);
+    }
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load bad game ini");
+    CHECK(loaded.speed_keys == 1 && loaded.autosave_minutes == 10 && loaded.autosave_slots == 3,
+          "invalid game ini values and wrong-section keys ignored");
+    unlink(ini_path);
+    rmdir(dir);
+}
+
 int main(void) {
     clear_env();
+    check_game_settings();
     check_defaults();
     check_presets();
     check_names();

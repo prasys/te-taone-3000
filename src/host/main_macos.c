@@ -12,12 +12,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <SDL3/SDL.h>
 #include <mach-o/dyld.h>
 
+#include "sc3k_autosave.h"
 #include "sc3k_config.h"
 #include "sc3k_metal.h"
 #include "sc3k_mods.h"
@@ -87,6 +89,24 @@ void sc3k_host_set_dirs(const char *game_dir, const char *user_dir) {
     }
     set_dir(g_game_dir, g && *g ? g : "work/game", 0);
     set_dir(g_user_dir, u, 1);
+}
+
+/* A Finder launch hands stderr to /dev/null; keep this run's log and the one before it in dir instead.
+ * Terminals, pipes and files the user redirected to keep stderr as it is. */
+int sc3k_host_open_log(const char *dir) {
+    struct stat st;
+    if (!dir || !*dir || isatty(STDERR_FILENO)) return 0;
+    if (fstat(STDERR_FILENO, &st) == 0 && !S_ISCHR(st.st_mode)) return 0;
+    char cur[PATH_MAX], prev[PATH_MAX];
+    mkdir_p(dir);
+    snprintf(cur, sizeof cur, "%s/latest.log", dir);
+    snprintf(prev, sizeof prev, "%s/previous.log", dir);
+    rename(cur, prev);
+    const int fd = open(cur, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    const int ok = dup2(fd, STDERR_FILENO) >= 0;
+    close(fd);
+    return ok;
 }
 
 /* ------------------------------------------------------------ modules_manifest.tsv */
@@ -680,6 +700,7 @@ static void *game_thread(void *arg) {
     (void)arg;
     sc3k_eh_thread_init();
     hle_mark_main_thread();
+    sc3k_autosave_mark_game_thread();
     const hle_module_t *crt = hle_module_by_name("MSVCRT.DLL");
     if (crt && !hle_module_call_dllmain(crt->base)) {
         fprintf(stderr, "[host] MSVCRT.DLL DllMain returned FALSE\n");
@@ -714,6 +735,12 @@ static int open_window(const sc3k_config_t *cfg) {
 }
 
 int main(int argc, char **argv) {
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        char logs[PATH_MAX];
+        snprintf(logs, sizeof logs, "%s/Library/Logs/Te Taone 3000", home);
+        sc3k_host_open_log(logs);
+    }
     cli_t cli;
     int pc = parse_cli(argc, argv, &cli);
     if (pc <= 0) {
@@ -801,6 +828,7 @@ int main(int argc, char **argv) {
         if (SDL_WaitEventTimeout(&ev, 2) && ev.type != g_wake_event) handle_event(&ev);
         sc3k_host_pump_events();
         sc3k_ddraw_bridge_tick();
+        sc3k_autosave_host_tick();
     }
     sc3k_audio_shutdown();
     if (!atomic_load(&g_game_done)) {

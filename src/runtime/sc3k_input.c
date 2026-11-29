@@ -1,5 +1,6 @@
 /* Queues SDL3 input events on thread 0 and drains them into win32hle on the guest thread, so thread 0
  * never takes the machine lock (avoids deadlocking against synchronous main-thread cursor/window calls). */
+#include "sc3k_autosave.h"
 #include "sc3k_config.h"
 #include "sc3k_mods.h"
 #include "sc3k_runtime.h"
@@ -14,6 +15,7 @@ enum {
     EV_NONE = 0,
     EV_KEY,
     EV_CAMKEY,
+    EV_GAMEKEY,
     EV_TAP,
     EV_PAN,
     EV_MOUSE,
@@ -32,6 +34,12 @@ static const cam_key_t k_cam_keys[] = {
     {SDL_SCANCODE_D, 0x27, 0x4D}, {SDL_SCANCODE_Q, 0x21, 0x49}, {SDL_SCANCODE_E, 0x22, 0x51},
 };
 #define CAM_KEYS ((int)(sizeof k_cam_keys / sizeof k_cam_keys[0]))
+
+/* P pauses and 1-4 pick Turtle, Llama, Cheetah, African Swallow. The game's hotkey table binds these keys to
+ * commands that neither pause nor change speed, so a handled press is swallowed with its release. */
+static const SDL_Scancode k_game_keys[] = {SDL_SCANCODE_P, SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3,
+                                           SDL_SCANCODE_4};
+#define GAME_KEYS ((int)(sizeof k_game_keys / sizeof k_game_keys[0]))
 #define VK_ADD_KEY 0x6Bu
 #define VK_SUBTRACT_KEY 0x6Du
 #define VK_LEFT_KEY 0x25u
@@ -313,6 +321,12 @@ static int cam_key_index(SDL_Scancode sc) {
     return -1;
 }
 
+static int game_key_index(SDL_Scancode sc) {
+    for (int i = 0; i < GAME_KEYS; i++)
+        if (k_game_keys[i] == sc) return i;
+    return -1;
+}
+
 static int g_m3_dragging;
 static float g_wheel_acc, g_wheel_acc_x;
 static int g_last_gx, g_last_gy;
@@ -330,9 +344,13 @@ void sc3k_input_handle_sdl_event(const void *sdl_event) {
         uint32_t vk = 0, scan = 0;
         map_scancode(ev->key.scancode, &vk, &scan);
         const int down = ev->type == SDL_EVENT_KEY_DOWN, ck = cam_key_index(ev->key.scancode);
+        const int gk = game_key_index(ev->key.scancode);
+        const int plain = !(ev->key.mod & (SDL_KMOD_CTRL | SDL_KMOD_SHIFT | SDL_KMOD_ALT | SDL_KMOD_GUI));
         /* the guest decides letter or camera key: only it can see whether an edit box has focus */
         if (ck >= 0)
             q_push_ev(EV_CAMKEY, down, ck, 0);
+        else if (gk >= 0 && (plain || !down))
+            q_push_ev(EV_GAMEKEY, down, gk, vk | scan << 16);
         else if (vk)
             q_push_ev(EV_KEY, down, (int)scan, vk);
         break;
@@ -481,9 +499,39 @@ static void cam_key(int down, int idx, int camera) {
     }
 }
 
+/* Guest thread: per game key, 0 idle, 1 passed to the game as a plain key, 2 handled and swallowed. */
+static int g_game_sent[GAME_KEYS];
+
+static int game_command(int idx) {
+    const sc3k_config_t *cfg = sc3k_config_global();
+    if (!cfg || !cfg->speed_keys || sc3k_mods_text_field_focused()) return 0;
+    return idx == 0 ? sc3k_game_pause_toggle() : sc3k_game_set_speed(idx);
+}
+
+/* A press with a modifier went to the game as a plain key (EV_KEY), so only a swallowed press swallows its release. */
+static void game_key(int down, int idx, uint32_t packed) {
+    const uint32_t vk = packed & 0xFFFFu, scan = packed >> 16;
+    if (idx < 0 || idx >= GAME_KEYS) return;
+    if (!down) {
+        const int swallowed = g_game_sent[idx] == 2;
+        g_game_sent[idx] = 0;
+        if (vk < 256u) g_key_down_scan[vk] = 0;
+        if (!swallowed) hle_input_key(0, vk, scan);
+        return;
+    }
+    g_game_sent[idx] = game_command(idx) ? 2 : 1;
+    if (g_game_sent[idx] == 1) hle_input_key(1, vk, scan);
+}
+
 static void release_all_keys(void) {
     for (int i = 0; i < CAM_KEYS; i++)
         if (g_cam_sent[i]) cam_key(0, i, 0);
+    for (int i = 0; i < GAME_KEYS; i++)
+        if (g_game_sent[i]) {
+            uint32_t vk = 0, scan = 0;
+            map_scancode(k_game_keys[i], &vk, &scan);
+            game_key(0, i, vk | scan << 16);
+        }
     for (uint32_t vk = 0; vk < 256u; vk++)
         if (g_key_down_scan[vk]) {
             hle_input_key(0, vk, g_key_down_scan[vk] & 0xFFFFu);
@@ -491,11 +539,13 @@ static void release_all_keys(void) {
         }
 }
 
-static void flush_guest_input(void) {
+/* Game keys run guest commands, so they wait for the pump (between frames); a key-state poll from deep inside
+ * the engine drains only the events queued before them. */
+static void drain_input(int at_pump) {
     sc3k_in_ev_t local[EVQ_CAP];
     int n = 0;
     pthread_mutex_lock(&g_in_mx);
-    while (g_count > 0 && n < EVQ_CAP) {
+    while (g_count > 0 && n < EVQ_CAP && (at_pump || g_evq[g_head].kind != EV_GAMEKEY)) {
         local[n++] = g_evq[g_head];
         g_head = (g_head + 1) % EVQ_CAP;
         g_count--;
@@ -515,6 +565,9 @@ static void flush_guest_input(void) {
             break;
         case EV_CAMKEY:
             cam_key(local[i].a, local[i].b, camera);
+            break;
+        case EV_GAMEKEY:
+            game_key(local[i].a, local[i].b, local[i].u);
             break;
         case EV_TAP:
             if (!camera) break;
@@ -545,6 +598,15 @@ static void flush_guest_input(void) {
     pan_hold();
 }
 
+static void flush_guest_input(void) {
+    drain_input(0);
+}
+
+static void pump_hook(void) {
+    drain_input(1);
+    sc3k_autosave_pump();
+}
+
 static recomp_func_t orig_GetKeyState, orig_GetAsyncKeyState, orig_GetCursorPos;
 
 static void in_GetKeyState(void) {
@@ -563,7 +625,7 @@ static void in_GetCursorPos(void) {
 }
 
 void sc3k_input_register(void) {
-    hle_set_pump_hook(flush_guest_input);
+    hle_set_pump_hook(pump_hook);
     orig_GetKeyState = hle_shim_fn("GetKeyState");
     orig_GetAsyncKeyState = hle_shim_fn("GetAsyncKeyState");
     orig_GetCursorPos = hle_shim_fn("GetCursorPos");

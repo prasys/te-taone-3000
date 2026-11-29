@@ -70,6 +70,12 @@ typedef struct {
     int spr_sleep_us;
     float hwy_speed;
     int sim_nopause;
+    int sim_sandbox;
+    int sim_gentle;
+    int sim_gentle_share;
+    int speed_keys;
+    int autosave_minutes; /* 0 = off */
+    int autosave_slots;
     char dump_frames[128];
     char dump_dir[256];
 } sc3k_config_t;

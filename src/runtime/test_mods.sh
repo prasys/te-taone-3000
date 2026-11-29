@@ -31,7 +31,7 @@ for f in "$W32"/*.c; do
     "$CC" -c -O1 -g -fwrapv -fno-strict-aliasing -w "${DEFS[@]}" -I"$R32" -I"$W32" "$f" -o "$o"
     OBJS+=("$o")
 done
-for f in sc3k_mods sc3k_glyphs sc3k_input sc3k_win32_ext sc3k_config selftest_mods; do
+for f in sc3k_mods sc3k_glyphs sc3k_input sc3k_autosave sc3k_win32_ext sc3k_config selftest_mods; do
     "$CC" -c -std=c11 -O1 -g -Wall -Wextra -Werror "${DEFS[@]}" \
         -I"$ROOT/src/runtime" -I"$ROOT/src/metal" -isystem "$W32" -isystem "$R32" $SDL_CFLAGS \
         "$ROOT/src/runtime/$f.c" -o "$OUT/obj/$f.o"
@@ -43,6 +43,18 @@ if otool -L "$OUT/selftest_mods" | grep -Eiq 'SDL2|vulkan|MoltenVK'; then
     exit 1
 fi
 SDL_VIDEODRIVER=dummy "$OUT/selftest_mods"
+
+# selftest_autosave stubs the edit-focus probe and the viewport, so it links only the modules it drives.
+AS_OBJS=()
+for o in "${OBJS[@]}"; do
+    case "$(basename "$o")" in sc3k_mods.o | sc3k_glyphs.o | selftest_mods.o) continue ;; esac
+    AS_OBJS+=("$o")
+done
+"$CC" -c -std=c11 -O1 -g -Wall -Wextra -Werror "${DEFS[@]}" -I"$ROOT/src/runtime" -isystem "$W32" -isystem "$R32" \
+    $SDL_CFLAGS "$ROOT/src/runtime/selftest_autosave.c" -o "$OUT/obj/selftest_autosave.o"
+AS_OBJS+=("$OUT/obj/selftest_autosave.o")
+"$CC" "${AS_OBJS[@]}" $SDL_LIBS -lpthread -lm -o "$OUT/selftest_autosave"
+SDL_VIDEODRIVER=dummy "$OUT/selftest_autosave"
 
 LIFTED="${SC3K_LIFTED_DIR:-$ROOT/work/lifted}"
 if [[ -f "$LIFTED/dense_layout.json" ]]; then
