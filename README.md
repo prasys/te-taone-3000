@@ -4,19 +4,17 @@
 
 SimCity 3000 Unlimited, running natively on Apple Silicon Macs.
 
-Te Tāone 3000 turns your own copy of the GOG release of SimCity 3000 Unlimited into a Mac app. It draws with Metal, so you don't need Wine, Rosetta or an emulator. On top of the original game you get sharp text, a modern camera, bigger maps, autosave and a settings panel.
+Te Tāone 3000 turns your own copy of the GOG release of SimCity 3000 Unlimited into a Mac app.  On top of the original game, you get some quality of life improvements such as Retina Display support, a modern camera, bigger maps, autosave and a settings panel.
 
-This is an unofficial fan project, not affiliated with or endorsed by EA or Maxis. The repository has no game files in it. You bring the game, and the app is built on your own Mac.
+This is an unofficial fan project, not affiliated with or endorsed by EA or Maxis. The repository has no game files in it. You bring the game, and the app is built on your own Mac (much like other recomps)
 
 ## Quick start
 
 1. Install the tools: `xcode-select --install`, then `brew install cmake ninja sdl3 innoextract`.
 2. In this folder, run the packer on your GOG installer:
-
    ```sh
-   ./tools/package_app.sh --installer ~/Downloads/setup_simcity_3000_unlimited_2.0.949\(a\)_*.exe
+    ./tools/package_app.sh --installer ~/Downloads/setup_simcity_3000_unlimited_2.0.949\(a\)_*.exe
    ```
-
 3. Open **Te Tāone 3000** from `~/Applications`. If macOS blocks it the first time, right-click it and choose Open.
 
 The rest of this page goes through each step in more detail.
@@ -27,10 +25,10 @@ Te Tāone is te reo Māori for "the town" or "the city", and the project is made
 
 ## What you need
 
-- A Mac with Apple Silicon (M1 or newer) on macOS 15 or later.
-- Your own copy of SimCity 3000 Unlimited from [GOG](https://www.gog.com), version 2.0.949(a). You need the offline installer, a file named something like `setup_simcity_3000_unlimited_2.0.949(a)_…exe`. To get it, sign in to GOG, open your Library, click the game, open Extras / Downloads and download the offline backup game installer.
+- A Mac with Apple Silicon (No Intel support yet) on macOS 15
+- Your own copy of SimCity 3000 Unlimited from [GOG](https://www.gog.com), version 2.0.949(a). You need the offline installer
 - Xcode Command Line Tools: `xcode-select --install`
-- [Homebrew](https://brew.sh), then `brew install cmake ninja sdl3 innoextract`
+
 - About 5 GB of free disk space and about 3 minutes for the first build. The space covers the installer, a build cache of roughly 1.8 GB and the 754 MB app.
 
 ## Install
@@ -61,16 +59,18 @@ The app you build has your own game files inside it, so please keep it on your o
 
 The game plays as it always did, with a few extra keys.
 
-| Action | How |
-| --- | --- |
-| Pan the map | `W` `A` `S` `D`, the arrow keys, or drag with the middle mouse button |
-| Rotate the view | `Q` and `E` |
-| Zoom | Mouse wheel or trackpad scroll |
-| Pan sideways | Scroll sideways (trackpad swipe or tilt wheel) |
-| Fullscreen | `Cmd`+`Return`, `Alt`+`Return` or `F11` |
-| Pause and resume | `P` |
-| Game speed | `1` Turtle, `2` Llama, `3` Cheetah, `4` African Swallow |
-| Settings | `Cmd`+`,` |
+
+| Action           | How                                                                   |
+| ---------------- | --------------------------------------------------------------------- |
+| Pan the map      | `W` `A` `S` `D`, the arrow keys, or drag with the middle mouse button |
+| Rotate the view  | `Q` and `E`                                                           |
+| Zoom             | Mouse wheel or trackpad scroll                                        |
+| Pan sideways     | Scroll sideways (trackpad swipe or tilt wheel)                        |
+| Fullscreen       | `Cmd`+`Return`, `Alt`+`Return` or `F11`                               |
+| Pause and resume | `P`                                                                   |
+| Game speed       | `1` Turtle, `2` Llama, `3` Cheetah, `4` African Swallow               |
+| Settings         | `Cmd`+`,`                                                             |
+
 
 While you're typing in a text box, the camera keys and `P` and `1` to `4` leave you alone, so naming a city works as normal.
 
@@ -86,13 +86,13 @@ Preset sets several options at once: Potato, Balanced or Quality. It switches to
 
 Scaling is how the game picture gets enlarged. Sharp (Recommended) is clean and crisp, and Sharpness fine-tunes it (0.55 is the default and suits most screens). MetalFX uses Apple's upscaler on the city view only, which looks nicer in very large windows while the side panels and text stay crisp. Nearest, Integer and Linear are there too.
 
-Leave Retina on Auto unless you have a reason not to. It needs a restart.
+Leave Retina on Auto unless you have a reason not to.!!!!
 
-Leave Frame cap (fps) on Auto (match display). The game has no speed limit of its own and moves the camera a fixed distance every frame, so Auto picks a smooth rate of 60 or less that suits your screen.
+Leave Frame cap (fps) on Auto (match display). The game has no speed limit of its own and moves the camera a fixed distance every frame
 
-Game resolution is the size the game itself runs at. Match display is the default and gives the sharpest text. It checks your screen each time the game starts, so on a MacBook with a notch it picks the area below the notch (1728 × 1080 on a 16-inch), and on a 1920 × 1080 monitor it picks 1920 × 1080. You can also pick a preset size, or choose Custom and type a size into Custom W × H. The game accepts sizes from 640 × 480 to 3840 × 2160, so a size outside that range is scaled to fit, keeping its shape. The note under the setting shows the size the game will actually start at. This one needs a restart.
+Game resolution is the size the game itself runs at. Match display is the default and gives the sharpest text. It checks your screen each time the game starts!
 
-GPU HiDPI text and Vector text (redrawn at display resolution) redraw the game's text at your screen's full sharpness. Keep both on, or turn off Vector text if you'd like the original bitmap look. A change to GPU HiDPI text takes effect on the next launch.
+GPU HiDPI text and Vector text (redrawn at display resolution) redraw the game's text at your screen's full sharpness. Keep both on, or turn off Vector text if you'd like the original  look. 
 
 Smooth ticker makes the news ticker scroll smoothly, and Fullscreen (⌘↩) puts the game in its own Space. Leave Dedicated GPU presentation thread on (it needs a restart if you change it). [PERF] frame statistics on stderr is only for troubleshooting.
 
@@ -144,7 +144,7 @@ Right-click the app and choose Open, or go to System Settings > Privacy & Securi
 
 ### The packer doesn't recognise my installer
 
-It needs the GOG offline installer for version 2.0.949(a), and other versions fail the check. The known good installers and their SHA-256 hashes are in [`packaging/known_installers.sha256`](packaging/known_installers.sha256). A hash that isn't on the list only prints a warning. What really decides it is a check on the game files inside.
+It needs the GOG offline installer for version 2.0.949(a), and other versions fail the check
 
 ### The packer says a tool is missing
 
@@ -160,11 +160,17 @@ Use Restore Defaults in Settings. Or quit the game and delete `~/Library/Applica
 
 There's more about the packer in [`packaging/README.md`](packaging/README.md).
 
+## Thank you, nanofives
+
+A big thank you to [nanofives](https://github.com/nanofives) for [sc3kre](https://github.com/nanofives/sc3kre), their reverse-engineering work and mods for SimCity 3000 Unlimited. Their notes, verified addresses and fixes gave this port its head start. Big Cities, the simulation fixes, the sprite loader and crash guards, Sandbox and Gentle, the pause and speed keys and autosave all build on what they worked out. sc3kre is MIT licensed, and the parts we adapted keep its notice.
+
+If you play SimCity 3000 on Windows, their mods are well worth a look.
+
 ## Credits and license
 
 Te Tāone 3000's own code is under the GNU GPL v3 or later (see [`LICENSE`](LICENSE)). The bundled `third_party/pcrecomp/` is MIT licensed.
 
-It's built on [pcrecomp](https://github.com/sp00nznet/pcrecomp), [SDL3](https://libsdl.org) and Apple's Metal. Several of the quality-of-life options were studied from [nanofives/sc3kre](https://github.com/nanofives/sc3kre) (MIT), and the Modern Camera controls are inspired by SC3K-ModernCamera. All the code here is a clean-room reimplementation. [`THIRD_PARTY.md`](THIRD_PARTY.md) has the details.
+It's built on [pcrecomp](https://github.com/sp00nznet/pcrecomp), [SDL3](https://libsdl.org) and Apple's Metal. The Modern Camera controls are inspired by SC3K-ModernCamera. Code adapted from sc3kre carries an "Adapted from nanofives/sc3kre" header and its MIT notice. [`THIRD_PARTY.md`](THIRD_PARTY.md) has the details.
 
 SimCity 3000 is a trademark of Electronic Arts. No EA or Maxis assets are in this repository.
 
