@@ -1,103 +1,125 @@
-# Te Tāone 3000 (`te-taone-3000`)
+# Te Tāone 3000
 
-Native Apple Silicon (`arm64` macOS + **Metal** + **SDL3**) static recompilation of **SimCity 3000 Unlimited (GOG `2.0.949(a)`)**.
+**SimCity 3000 Unlimited, running natively on Apple Silicon Macs.**
 
-- **100% Native Metal & SDL3:** 2D DirectDraw/GDI guest-memory surface HLE uploading dirty rects to `Metal.framework` (`CAMetalLayer`), native `.cur` cursors, and SDL3 CoreAudio DirectSound mixing (`GZSOUNDD.DLL` + `AUDIO.DLL`). **Zero Vulkan, zero MoltenVK, zero DXVK, zero Wine, zero Rosetta 2, zero SDL2.**
-- **Multi-DLL `pcrecomp` + `win32hle` Architecture:** 31 lifted PE32 runtime modules (`SC3U.exe` + GZCOM director DLLs + `MSVCRT.DLL`), with `MSVCP60.DLL`/`MSVCIRT.DLL`/`UV.DLL` served by HLE, packed into a dense **9.7 MB** virtual address span (`0x00400000–0x00DA7000`) for O(1) indirect dispatch.
-- **No Copyrighted Material Checked In:** Bring your own local GOG installer under gitignored `work/`. Nothing from EA/Maxis or lifted C output is ever committed.
-- **License:** First-party Te Tāone 3000 code is GNU GPLv3 ([`LICENSE`](LICENSE), `GPL-3.0-or-later`); vendored `third_party/pcrecomp/` stays MIT. See [THIRD_PARTY.md](THIRD_PARTY.md).
+Te Tāone 3000 turns your own copy of the GOG release of SimCity 3000 Unlimited into a Mac app. It draws with Metal, so there is no Wine, no Rosetta and no emulator. It adds sharp text, a modern camera, bigger cities and a settings panel.
 
-## Current Status
+This is an unofficial fan project. It is not affiliated with or endorsed by EA or Maxis. The repository contains no game files. You supply the game, and the app is built on your own Mac.
 
-- **Phase 0 (Complete):** Full 36-binary census, `dxwrapper` & `sc3kre` audits, and a 4-module smoke-lift. See [docs/EXPLORATION.md](docs/EXPLORATION.md).
-- **Phase 1–2 (Main Menu reached):** `31` modules lifted into a dense `0x00400000–0x00DA7000` span (`95,952` entries, `98.923%` `.text`, `0` lift errors, `291/291` `arm64` compiles, `388/388` difftest), `338/338` system imports resolved, and the game boots natively to its Main Menu at `1024x768` and in Potato Mode at `800x600`. See [docs/ANALYSIS.md](docs/ANALYSIS.md).
-- **Phase 3 (Graphics, Text, Camera, Big Cities & QoL):** dedicated triple-buffered Metal GPU thread, GPU `.fbf` HiDPI text, Modern Camera, native macOS menu bar / Settings / Spaces fullscreen, and `512–1024` Big Cities plus simulation QoL through `132` fail-closed post-lift hooks. See [Phase 3 Features & Controls](#phase-3-features--controls).
+## What you need
 
-## Phase 3 Features & Controls
+- A Mac with Apple Silicon (M1 or newer) running macOS 15 or later.
+- Your own copy of **SimCity 3000 Unlimited** from [GOG](https://www.gog.com), version **2.0.949(a)**. You need the offline installer, a file named like `setup_simcity_3000_unlimited_2.0.949(a)_…exe`.
+  - To get it: sign in to GOG, open your Library, click the game, then open **Extras / Downloads** and download the **offline backup game installer**.
+- Xcode Command Line Tools: `xcode-select --install`
+- [Homebrew](https://brew.sh), then: `brew install cmake ninja sdl3 innoextract`
+- About 5 GB of free disk space (the installer, a build cache of roughly 1.8 GB, and the 754 MB app) and about 3 minutes the first time.
 
-- **Presenter:** a dedicated GPU thread (`sc3k-gpu`) presents from a mailbox triple buffer through a 3-slot `dispatch_semaphore_t` ring; `--no-gpu-thread` presents from the main loop instead.
-- **Scaling (`SC3K_SCALE_MODE`, menu bar or Settings):** `sharp` (default: Sharp-Bilinear + CAS), `integer`, `nearest`, `linear`, `metalfx` (`MTLFXSpatialScaler`).
-- **MetalFX UI split:** the scaler reconstructs the city view; the right tool panel, minimap, status bar, and tracked glyph rectangles composite from the original frame with nearest sampling. The retail 1024×768 HUD anchors scale with the guest surface, not the drawable size.
-- **MetalFX fallback:** `SC3K_METALFX_UI=nearest` bypasses the scaler for the whole frame and uses nearest sampling, keeping baked text crisp at the cost of MetalFX city upscaling.
-- **Text:** the game's `.fbf` glyphs are re-rendered by an instanced Metal glyph pass at drawable resolution (`--no-gpu-glyphs` to disable). With `glyph_mode = vector` (default; `SC3K_GLYPH_MODE=bitmap` or the Settings checkbox switch it live), each glyph is redrawn from a matched system vector face fitted to the bitmap's ink box, and the scaled bitmap ink under it is erased. The layer is tagged `kCGColorSpaceSRGB` so ColorSync maps output to the display.
-- **Fullscreen:** native Spaces fullscreen with `Cmd+Return`, `Alt+Return`, or `F11` (no display mode switch).
-- **Settings:** native macOS menu bar and a `Cmd+,` Settings panel; changes apply live and persist to `sc3k_native_settings.ini` in the user dir.
-- **Game resolution:** choose a startup size in Settings (common presets, Match display, or custom dimensions); it persists as `start_w` / `start_h` and takes effect after restarting. `SC3K_START_W` and `SC3K_START_H` set the same values.
-- **Smooth ticker:** toggle ticker smoothing live in Settings or set `SC3K_TICKER_SMOOTH=1`.
-- **Modern Camera (clean-room):** `W`/`A`/`S`/`D` pan, `Q`/`E` rotate, middle-mouse (`M3`) drag, smooth wheel / trackpad zoom. Disabled while an edit box has focus so typing stays typing; every held key, the `M3` drag, and the wheel fraction are released on focus loss, minimise, or hide.
-- **Big Cities & QoL:** `512`–`1024` maps, simulation-while-scrolling, clock rate, no-churn, disaster scan bounds, per-vehicle siren state, land-value fixes, sprite loader controls, highway speed, and optional no-pause windows, applied by `tools/sc3k_hooks.py` (`132` fail-closed hooks in `26` lifted shards; `run_lift.py` applies them, `--verify` refuses a partial set). Sprite loader defaults are 40 buildings per wake and 1000 µs sleep; highway speed defaults to 1.5×; no-pause defaults off.
-- **New simulation tuning:** `[mods] spr_budget = 40` (0–200; 0 restores stock), `spr_sleep_us = 1000` (0–20000; 0 restores stock), `hwy_speed = 1.5` (0.25–4), and `sim_nopause = 0` in `sc3k_native_settings.ini`; override with `SC3K_SPR_BUDGET`, `SC3K_SPR_SLEEP_US`, `SC3K_HWY_SPEED`, and `SC3K_NOPAUSE`. The Settings panel has live controls. Query keeps its stock pause because the query window holds the city lock.
-- **App icon:** `assets/TeTaone3000.icns` (original artwork), rebuilt from a PNG with `bash tools/make_icns.sh <input.png> assets/TeTaone3000.icns`.
+## Install
 
-## Prerequisites
+1. **Get this repository.** Clone it (`git clone <this repo's URL>`) or download it as a ZIP and unpack it. Then open Terminal in that folder.
+2. **Build the app.** Point the packer at your installer:
 
-- Apple Silicon Mac (`arm64`) running macOS 15+ with Xcode / Command Line Tools (`Metal.framework`, `MetalFX.framework`, `Cocoa.framework`, `CoreAudio.framework`, `QuartzCore.framework`)
-- Homebrew packages: `cmake`, `ninja`, `sdl3`, `ffmpeg`, `innoextract`, `pkg-config`, `llvm` (for `clang-format` / `clang-tidy`)
-- Python 3 venv with `pefile`, `capstone`, and `unicorn`
+   ```sh
+   ./tools/package_app.sh --installer ~/Downloads/setup_simcity_3000_unlimited_2.0.949\(a\)_*.exe
+   ```
 
-## Build
+   The script checks your tools first. If something is missing, it prints the exact command to install it. The first run takes about 3 minutes. It leaves **Te Tāone 3000.app** in `~/Applications`. Use `--out DIR` to install somewhere else.
+3. **Open it.** Double-click **Te Tāone 3000** in `~/Applications`. The app is signed only on your own Mac (an "ad-hoc" signature), so macOS may warn you the first time. If it does, do one of these:
+   - Right-click the app and choose **Open**, then click **Open**.
+   - Or open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 
-```sh
-python3 tools/setup_game.py --installer <your GOG installer>   # extract into work/game/
-python3 tools/run_lift.py            # lift the 31 modules into work/lifted/
-python3 tools/verify_lift.py         # arm64 compile + Unicorn difftest
-cmake -S . -B work/build -G Ninja
-cmake --build work/build
-```
+Your saved cities and settings are in `~/Library/Application Support/Te Taone 3000/`.
 
-## Run
+### Updating or rebuilding
 
-```sh
-# Windowed
-SC3K_GAME_DIR="$PWD/work/game" SC3K_USER_DIR="$PWD/work/user" \
-  ./work/build/TeTaone3000.app/Contents/MacOS/TeTaone3000
+Pull the latest version of this repository and run the same command again. When nothing in the game data has changed, this takes about 11 seconds, because the packer reuses its cache (`~/Library/Caches/te-taone-3000/`). Add `--clean` to throw the cache away and start from scratch. Your saves are not touched either way.
 
-# Potato Mode (800x600 @ 45 FPS)
-SC3K_POTATO=1 SC3K_GAME_DIR="$PWD/work/game" SC3K_USER_DIR="$PWD/work/user" \
-  ./work/build/TeTaone3000.app/Contents/MacOS/TeTaone3000
+### Keep the app to yourself
 
-# Headless frame capture (macOS has no GNU timeout: bound with a background PID)
-SC3K_HEADLESS=1 SC3K_DUMP_FRAMES="1,2" SC3K_DUMP_DIR="$PWD/work/user/frames" \
-  SC3K_GAME_DIR="$PWD/work/game" SC3K_USER_DIR="$PWD/work/user" \
-  ./work/build/TeTaone3000.app/Contents/MacOS/TeTaone3000 >work/user/run.log 2>&1 &
-PID=$!; sleep 10; kill -TERM $PID; sleep 1; kill -KILL $PID 2>/dev/null
-python3 tools/inspect_frames.py --fail-blank work/user/frames/
-python3 tools/ppm_to_png.py --grid work/user/frames/sheet.png work/user/frames/*.ppm
-```
+The app you build **contains your own game files**. Use it on your own Mac only. Do not upload it, share it or send it to anyone. The packer has no upload step, and none should be added.
 
-## Tests
+## Playing
 
-```sh
-bash src/runtime/test_config.sh
-bash src/runtime/test_multidll.sh
-bash src/runtime/test_mods.sh          # engine mods, GPU glyphs, Modern Camera; verifies + compiles hooked shards
-bash src/host/test_host.sh
-MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=assert bash src/metal/test_metal.sh
-HLE_MEM_BASE=0x100000000000ull bash third_party/pcrecomp/runtime/win32hle/build_selftests.sh
-```
+The game plays as it always did, with a few extra controls.
 
-## Verification & Hygiene Gates
+| Action | How |
+| --- | --- |
+| Pan the map | `W` `A` `S` `D`, the arrow keys, or drag with the **middle mouse button** |
+| Rotate the view | `Q` and `E` |
+| Zoom | Mouse wheel or trackpad scroll |
+| Pan sideways | Scroll sideways (trackpad swipe or tilt wheel) |
+| Fullscreen | `Cmd`+`Return`, `Alt`+`Return` or `F11` |
+| Settings | `Cmd`+`,` |
 
-```sh
-# Architecture guard, clang-format, lean comments, and clang-tidy (zero warnings)
-bash tools/lint_cpp.sh --check --strict-comments --tidy --build-dir work/build --all
+The keyboard camera is switched off while you type in a text box, so typing a city name works as normal.
 
-# Linkage: must list no SDL2, Vulkan, MoltenVK, or DXVK
-otool -L work/build/TeTaone3000.app/Contents/MacOS/TeTaone3000
+### Settings tour
 
-# IP / asset hygiene audit (must report CLEAN before every commit)
-python3 third_party/pcrecomp/tools/audit_repo.py .
+Press `Cmd`+`,`, or choose **Settings…** in the app menu. Changes apply straight away unless a note says "restart". They are saved automatically. **Restore Defaults** puts everything back.
 
-# Every engine hook applied to work/lifted/
-python3 tools/sc3k_hooks.py --verify
-```
+**Display**
 
-## Documentation & Skills
+- **Preset:** **Potato**, **Balanced** or **Quality**. They set several options at once. It reads **Custom** once you change something yourself.
+- **Scaling:** how the game picture is enlarged. **Sharp (Recommended)** is clean and crisp. **MetalFX** uses Apple's upscaler on the city view only. It is nicer on very large windows, and it keeps the side panels and text crisp.
+- **Sharpness:** how crisp **Sharp** scaling looks. The default (0.55) is fine.
+- **Retina:** **Auto** is right for most people. Restart after changing it.
+- **Frame cap (fps):** leave it on **Auto (match display)**. The game has no built-in speed limit, so Auto picks a smooth rate of 60 or less that fits your screen.
+- **Game resolution:** the size the game itself runs at. Pick **Match display** for the sharpest text. Or choose a preset size, or **Custom** and enter a **Custom W × H**. Needs a restart.
+- **Smooth ticker:** makes the news ticker scroll smoothly.
+- **Fullscreen (⌘↩):** full screen in its own Space.
+- **GPU HiDPI text** and **Vector text (redrawn at display resolution):** these redraw the game's text at your screen's full sharpness. Keep both on. Turn off vector text for the original bitmap look.
+- **Dedicated GPU presentation thread:** leave it on. Restart after changing it.
+- **[PERF] frame statistics on stderr:** for troubleshooting only.
 
-- [AGENTS.md](AGENTS.md) — hard architectural rules, local paths, runtime knobs, and agent/model routing policy
-- [docs/EXPLORATION.md](docs/EXPLORATION.md) — Phase 0 feasibility verdict, binary census, smoke-lift proof, and phased roadmap
-- [docs/ANALYSIS.md](docs/ANALYSIS.md) — verified Phase 1–3 lift, EH, bridge, presenter, Main Menu, and Phase 3 hook/test results
-- [docs/DECISIONS.md](docs/DECISIONS.md) — Architecture Decision Records (`ADR-001`–`ADR-018`)
-- [LICENSE](LICENSE) — GNU GPLv3 for first-party code; [THIRD_PARTY.md](THIRD_PARTY.md) — vendored MIT code and clean-room references
-- [.agents/skills/cpp-lean/SKILL.md](.agents/skills/cpp-lean/SKILL.md) — lean C11/C++17/ObjC++ and proven-by-code standards
-- [.agents/skills/potato-mode/SKILL.md](.agents/skills/potato-mode/SKILL.md) — low-spec Apple Silicon & large-city performance workflow
+**Camera**
+
+- **Modern camera:** the `WASD`, `Q`/`E`, middle-drag and smooth zoom controls above.
+- **Scroll speed**, **Drag divisor**, **Drag dead zone** and **Overscroll:** how fast and how far the camera moves.
+- **Edge slide:** the camera slides along the map edge.
+- **Arrow keys keep scrolling while dragging:** you can combine keys and mouse.
+
+**City & Sim**
+
+- **Big Cities** and **Map size:** lets you start larger maps (512, 640, 768, 896 or 1024 tiles wide; **256 (stock)** is the original size). It applies to newly created cities. Very large cities need a strong Mac.
+- **Keep simulating while scrolling:** the city keeps running while you move the camera.
+- **Sim clock:** how often the simulation clock ticks (0 is the stock timing).
+- **Siren threshold fix** and **Land value wrap fix:** bug fixes for emergency sirens and for land value that wrapped around.
+- **No building churn:** stops buildings being abandoned and rebuilt over and over.
+- **Keep simulation running under Budget and Preferences:** the city no longer pauses while those windows are open. The Query window still pauses the game.
+
+**Performance**
+
+- **Sprite loader budget** and **Sprite loader sleep (µs):** how quickly buildings and sprites load in. The defaults (40 and 1000) are tuned for speed. Setting either to 0 restores the stock behaviour.
+- **Highway car speed:** how fast cars drive on highways (default 1.5×).
+
+**Audio**
+
+- **Sound enabled** and **Volume**.
+
+## Troubleshooting
+
+**The text looks blurry.** Open Settings → Display, set **Game resolution** to **Match display** (then restart), and make sure **Vector text** is ticked.
+
+**Scrolling feels choppy or too fast.** Set **Frame cap (fps)** to **Auto (match display)**.
+
+**macOS says the app can't be opened.** See step 3 under Install. Right-click → **Open**, or **System Settings → Privacy & Security → Open Anyway**.
+
+**The packer doesn't recognise my installer.** It needs the GOG offline installer for version 2.0.949(a). A different version will fail the check. The known good installers are listed with their SHA-256 hashes in [`packaging/known_installers.sha256`](packaging/known_installers.sha256). An unlisted hash only prints a warning. The check that decides is on the game files inside.
+
+**The packer says a tool is missing.** Run the command it prints, usually `brew install cmake ninja sdl3 innoextract` or `xcode-select --install`, then run the packer again.
+
+**Where are the logs?** The app does not write a log file. To see its messages, start it from Terminal: `~/Applications/"Te Tāone 3000.app"/Contents/MacOS/TeTaone3000`. Setting `SC3K_PERF=1` adds frame statistics.
+
+**How do I reset my settings?** Quit the game and delete `~/Library/Application Support/Te Taone 3000/sc3k_native_settings.ini`. Or use **Restore Defaults** in Settings. Your saved cities are kept.
+
+More on the packer: [`packaging/README.md`](packaging/README.md).
+
+## Credits and license
+
+- Te Tāone 3000's own code is under the **GNU GPL v3 or later** ([`LICENSE`](LICENSE)). The bundled `third_party/pcrecomp/` is MIT licensed.
+- Built on [pcrecomp](https://github.com/sp00nznet/pcrecomp), [SDL3](https://libsdl.org) and Apple's Metal.
+- Behaviour of several quality-of-life options was studied from [nanofives/sc3kre](https://github.com/nanofives/sc3kre) (MIT). The Modern Camera control scheme is inspired by SC3K-ModernCamera. All code here is a clean-room reimplementation. See [`THIRD_PARTY.md`](THIRD_PARTY.md).
+- SimCity 3000 is a trademark of Electronic Arts. No EA or Maxis assets are in this repository.
+
+Want to hack on it? See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
