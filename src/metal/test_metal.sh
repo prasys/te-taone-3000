@@ -27,11 +27,12 @@ INCS=(-I"$ROOT/src/metal" -I"$ROOT/src/runtime" -I"$GEN" -isystem "$HLE/win32hle
 ARCH=(-arch arm64 -mmacosx-version-min=15.0 -O2 -g)
 
 clang++ "${ARCH[@]}" -std=c++17 -fobjc-arc "${WARN[@]}" "${INCS[@]}" -c "$ROOT/src/metal/sc3k_metal.mm" -o "$OBJ/sc3k_metal.o"
+clang++ "${ARCH[@]}" -std=c++17 -fobjc-arc "${WARN[@]}" "${INCS[@]}" -c "$ROOT/src/metal/sc3k_vglyph.mm" -o "$OBJ/sc3k_vglyph.o"
 clang++ "${ARCH[@]}" -std=c++17 -fobjc-arc "${WARN[@]}" "${INCS[@]}" -c "$ROOT/src/metal/selftest_metal.mm" -o "$OBJ/selftest_metal.o"
 clang "${ARCH[@]}" -std=c11 "${WARN[@]}" "${DEFS[@]}" "${INCS[@]}" -c "$ROOT/src/metal/sc3k_ddraw_bridge.c" -o "$OBJ/sc3k_ddraw_bridge.o"
 clang "${ARCH[@]}" -std=c11 "${WARN[@]}" "${INCS[@]}" -c "$ROOT/src/runtime/sc3k_config.c" -o "$OBJ/sc3k_config.o"
-clang++ "${ARCH[@]}" "$OBJ"/{selftest_metal,sc3k_metal,sc3k_ddraw_bridge,sc3k_config}.o -o "$OUT/selftest_metal" \
-    -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics -weak_framework MetalFX
+clang++ "${ARCH[@]}" "$OBJ"/{selftest_metal,sc3k_metal,sc3k_vglyph,sc3k_ddraw_bridge,sc3k_config}.o -o "$OUT/selftest_metal" \
+    -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics -framework CoreText -weak_framework MetalFX
 
 if otool -L "$OUT/selftest_metal" | grep -Ei 'vulkan|moltenvk|sdl2'; then
     echo "[test_metal] forbidden library linked" >&2

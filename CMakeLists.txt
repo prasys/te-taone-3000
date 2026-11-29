@@ -30,6 +30,7 @@ set(SC3K_FRAMEWORKS
     "-framework Cocoa"
     "-framework AudioToolbox"
     "-framework CoreGraphics"
+    "-framework CoreText"
     "-framework Foundation"
     "-weak_framework MetalFX"
 )
@@ -73,6 +74,7 @@ target_compile_options(win32hle_sc3k PRIVATE -O2 -g -fwrapv -fno-strict-aliasing
 # ---- first-party: Metal presenter + DirectDraw bridge ----
 add_library(sc3k_metal STATIC
     "${SC3K_SRC}/metal/sc3k_metal.mm"
+    "${SC3K_SRC}/metal/sc3k_vglyph.mm"
     "${SC3K_SRC}/metal/sc3k_ddraw_bridge.c")
 target_include_directories(sc3k_metal PUBLIC "${SC3K_SRC}/metal" "${SC3K_SRC}/runtime" PRIVATE "${SC3K_GEN_DIR}")
 target_link_libraries(sc3k_metal PUBLIC win32hle_sc3k ${SC3K_FRAMEWORKS})
@@ -90,6 +92,7 @@ if(SC3K_BUILD_SELFTESTS)
     add_executable(selftest_metal
         "${SC3K_SRC}/metal/selftest_metal.mm"
         "${SC3K_SRC}/metal/sc3k_metal.mm"
+        "${SC3K_SRC}/metal/sc3k_vglyph.mm"
         "${SC3K_SRC}/metal/sc3k_ddraw_bridge.c")
     target_include_directories(selftest_metal PRIVATE
         "${SC3K_SRC}/metal" "${SC3K_SRC}/runtime" "${SC3K_GEN_DIR}")

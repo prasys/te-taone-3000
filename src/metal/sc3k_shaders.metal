@@ -215,3 +215,91 @@ fragment float4 sc3k_glyph_fs(sc3k_glyph_vout in [[stage_in]], texture2d<uint> s
     }
     return float4(in.fg.rgb, in.fg.a * cov);
 }
+
+/* Mirrors VGlyphInst in sc3k_metal.mm (64 bytes). Rects are in drawable pixels: dst is the text quad, vis the
+ * glyph's visible guest rect. atlas = pixel + atlas_delta; sheet = guest pixel + sheet_delta inside sheet_rect. */
+struct sc3k_vglyph_t {
+    float4 dst;
+    float4 vis;
+    int2 atlas_delta;
+    int2 sheet_delta;
+    ushort4 sheet_rect;
+    uint fg_rgba;
+    uint key;
+};
+
+struct sc3k_vglyph_vout {
+    float4 pos [[position]];
+    uint iid [[flat]];
+};
+
+static inline sc3k_vglyph_vout vglyph_corner(float4 rect, uint vid, uint iid, constant sc3k_glyph_params &p) {
+    const float2 corners[6] = {float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 0), float2(1, 1), float2(0, 1)};
+    float2 px = mix(rect.xy, rect.zw, corners[vid % 6u]);
+    float2 ndc = px / max(p.dst_size, float2(1.0f)) * 2.0f - 1.0f;
+    sc3k_vglyph_vout o;
+    o.pos = float4(ndc.x, -ndc.y, 0.0f, 1.0f);
+    o.iid = iid;
+    return o;
+}
+
+vertex sc3k_vglyph_vout sc3k_vglyph_vs(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                       const device sc3k_vglyph_t *glyphs [[buffer(0)]],
+                                       constant sc3k_glyph_params &p [[buffer(1)]]) {
+    return vglyph_corner(glyphs[iid].dst, vid, iid, p);
+}
+
+vertex sc3k_vglyph_vout sc3k_vglyph_erase_vs(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                             const device sc3k_vglyph_t *glyphs [[buffer(0)]],
+                                             constant sc3k_glyph_params &p [[buffer(1)]]) {
+    return vglyph_corner(glyphs[iid].vis + float4(-1.0f, -1.0f, 1.0f, 1.0f), vid, iid, p);
+}
+
+/* Any non-clear sheet texel changed the guest pixel under it, faint AA ramp entries included. */
+static inline bool vglyph_ink(texture2d<uint> sheet, int2 guest, const device sc3k_vglyph_t &g) {
+    int2 s = guest + g.sheet_delta;
+    if (any(s < int2(g.sheet_rect.xy)) || any(s >= int2(g.sheet_rect.zw))) return false;
+    uint idx = sheet.read(uint2(s)).r;
+    return idx != g.key && idx != 0u && idx != 16u && idx != 17u;
+}
+
+/* Replaces the game's own bitmap ink under a vector glyph with the nearest clean pixel of the same cell, so the
+ * scaled bitmap never shows around the sharper outline. Pixels whose footprint holds no ink are left alone. */
+fragment float4 sc3k_vglyph_erase_fs(sc3k_vglyph_vout in [[stage_in]], const device sc3k_vglyph_t *glyphs [[buffer(0)]],
+                                     constant sc3k_glyph_params &p [[buffer(1)]], texture2d<uint> sheet [[texture(0)]],
+                                     texture2d<float> frame [[texture(1)]]) {
+    const device sc3k_vglyph_t &g = glyphs[in.iid];
+    float2 scale = p.view_size / max(p.src_size, float2(1.0f));
+    float2 gp = (in.pos.xy - p.view_origin) / scale;
+    float2 half_px = 0.5f / scale;
+    int2 lo = int2(floor(gp - half_px)), hi = int2(floor(gp + half_px - 1e-3f));
+    hi = min(hi, lo + 2);
+    bool dirty = false;
+    for (int y = lo.y; y <= hi.y && !dirty; y++)
+        for (int x = lo.x; x <= hi.x && !dirty; x++)
+            dirty = vglyph_ink(sheet, int2(x, y), g);
+    if (!dirty) discard_fragment();
+    int2 c = int2(floor(gp));
+    int2 lim = int2(frame.get_width(), frame.get_height()) - 1;
+    for (int r = 1; r <= 8; r++) {
+        const int2 offs[8] = {int2(0, -r), int2(0, r), int2(-r, 0), int2(r, 0),
+                              int2(-r, -r), int2(r, -r), int2(-r, r), int2(r, r)};
+        for (int k = 0; k < 8; k++) {
+            int2 q = c + offs[k], s = q + g.sheet_delta;
+            if (any(s < int2(g.sheet_rect.xy)) || any(s >= int2(g.sheet_rect.zw)) || vglyph_ink(sheet, q, g)) continue;
+            return float4(frame.read(uint2(clamp(q, int2(0), lim))).rgb, 1.0f);
+        }
+    }
+    int2 above = int2(c.x, int(g.sheet_rect.y) - g.sheet_delta.y - 1);
+    return float4(frame.read(uint2(clamp(above, int2(0), lim))).rgb, 1.0f);
+}
+
+fragment float4 sc3k_vglyph_fs(sc3k_vglyph_vout in [[stage_in]], const device sc3k_vglyph_t *glyphs [[buffer(0)]],
+                               texture2d<float> atlas [[texture(0)]]) {
+    const device sc3k_vglyph_t &g = glyphs[in.iid];
+    float cov = atlas.read(uint2(int2(floor(in.pos.xy)) + g.atlas_delta)).r;
+    float4 fg = float4(float(g.fg_rgba & 255u), float((g.fg_rgba >> 8) & 255u), float((g.fg_rgba >> 16) & 255u),
+                       float(g.fg_rgba >> 24)) /
+                255.0f;
+    return float4(fg.rgb, fg.a * cov);
+}

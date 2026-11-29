@@ -172,6 +172,7 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->fullscreen = 0;
     cfg->sharpness = 0.55f;
     cfg->gpu_glyphs = 1;
+    cfg->vector_glyphs = 1;
     cfg->gpu_thread = 1;
     cfg->ticker_smooth = 0;
     cfg->modern_camera = 1;
@@ -185,7 +186,7 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->big_city_size = 512;
     cfg->sim_run_while_scrolling = 1;
     cfg->sim_clock_ms = 50;
-    cfg->sim_siren_fix = 1;
+    cfg->sim_siren_fix = 0;
     cfg->sim_lv_wrap_fix = 1;
     cfg->sim_no_churn = 0;
 }
@@ -294,6 +295,11 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
         } else if (!strcasecmp(key, "gpu_glyphs")) {
             i = parse_bool(v);
             if (i >= 0) cfg->gpu_glyphs = i;
+        } else if (!strcasecmp(key, "glyph_mode")) {
+            if (!strcasecmp(v, "vector"))
+                cfg->vector_glyphs = 1;
+            else if (!strcasecmp(v, "bitmap"))
+                cfg->vector_glyphs = 0;
         } else if (!strcasecmp(key, "gpu_thread")) {
             i = parse_bool(v);
             if (i >= 0) cfg->gpu_thread = i;
@@ -458,6 +464,7 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 "fullscreen = %d\n"
                 "sharpness = %.3f\n"
                 "gpu_glyphs = %d\n"
+                "glyph_mode = %s\n"
                 "gpu_thread = %d\n"
                 "ticker_smooth = %d\n"
                 "\n"
@@ -495,11 +502,11 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 "dump_dir = %s\n",
                 sc3k_config_scale_mode_name(cfg->scale_mode), retina_name(cfg->retina_scale), fps_cap,
                 (double)cfg->hud_scale, cfg->start_w, cfg->start_h, cfg->fullscreen ? 1 : 0, (double)cfg->sharpness,
-                cfg->gpu_glyphs ? 1 : 0, cfg->gpu_thread ? 1 : 0, cfg->ticker_smooth ? 1 : 0,
-                cfg->modern_camera ? 1 : 0, (double)cfg->camera_scroll_speed, cfg->camera_drag_divisor,
-                (double)cfg->camera_drag_deadzone, cfg->camera_overscroll, cfg->camera_edge_slide ? 1 : 0,
-                cfg->camera_arrows_keep ? 1 : 0, cfg->big_city_enabled ? 1 : 0, cfg->big_city_size,
-                cfg->sim_run_while_scrolling ? 1 : 0, cfg->sim_clock_ms, cfg->sim_siren_fix ? 1 : 0,
+                cfg->gpu_glyphs ? 1 : 0, cfg->vector_glyphs ? "vector" : "bitmap", cfg->gpu_thread ? 1 : 0,
+                cfg->ticker_smooth ? 1 : 0, cfg->modern_camera ? 1 : 0, (double)cfg->camera_scroll_speed,
+                cfg->camera_drag_divisor, (double)cfg->camera_drag_deadzone, cfg->camera_overscroll,
+                cfg->camera_edge_slide ? 1 : 0, cfg->camera_arrows_keep ? 1 : 0, cfg->big_city_enabled ? 1 : 0,
+                cfg->big_city_size, cfg->sim_run_while_scrolling ? 1 : 0, cfg->sim_clock_ms, cfg->sim_siren_fix ? 1 : 0,
                 cfg->sim_lv_wrap_fix ? 1 : 0, cfg->sim_no_churn ? 1 : 0, cfg->audio_enabled ? 1 : 0,
                 (double)cfg->audio_volume, cfg->potato ? 1 : 0, cfg->skip_intro ? 1 : 0, cfg->headless ? 1 : 0,
                 cfg->perf_hud ? 1 : 0, cfg->permissive ? 1 : 0, cfg->dump_frames, cfg->dump_dir) < 0;
@@ -541,6 +548,7 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         {"SC3K_FULLSCREEN", SEC_GRAPHICS, "fullscreen"},
         {"SC3K_SHARPNESS", SEC_GRAPHICS, "sharpness"},
         {"SC3K_GPU_GLYPHS", SEC_GRAPHICS, "gpu_glyphs"},
+        {"SC3K_GLYPH_MODE", SEC_GRAPHICS, "glyph_mode"},
         {"SC3K_GPU_THREAD", SEC_GRAPHICS, "gpu_thread"},
         {"SC3K_TICKER_SMOOTH", SEC_GRAPHICS, "ticker_smooth"},
         {"SC3K_MODERN_CAMERA", SEC_CAMERA, "modern_camera"},

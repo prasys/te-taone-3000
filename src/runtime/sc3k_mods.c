@@ -7,6 +7,7 @@
 #include "win32hle.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -637,6 +638,70 @@ void sc3k_mod_ticker_paint(uint32_t ticker_va) {
 uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count) {
     const uint32_t avg = count ? sum / count : 0;
     return cfg()->sim_lv_wrap_fix && avg > 255u ? 255u : avg;
+}
+
+uint32_t sc3k_mod_dstr256_clamp(uint32_t n) {
+    return n > 256u ? 256u : n;
+}
+
+uint32_t sc3k_mod_churn_value(uint32_t kind, uint32_t orig) {
+    return kind == 0u && sc3k_mod_no_churn_enabled() ? 0u : orig;
+}
+
+#define SIREN_VEHICLES 256u
+typedef struct {
+    uint32_t actor;
+    uint32_t vehicle;
+    uint32_t state;
+} siren_vehicle_t;
+static siren_vehicle_t g_siren_vehicles[SIREN_VEHICLES];
+
+static int siren_actor_valid(uint32_t actor) {
+    return actor && actor <= UINT32_MAX - 0x94u && hle_vm_readable_bytes(actor + 0x38u) >= 4u &&
+           MEM32(actor + 0x38u) == 0u && hle_vm_readable_bytes(actor + 0x90u) >= 4u;
+}
+
+static siren_vehicle_t *siren_vehicle(uint32_t actor, uint32_t vehicle, int create) {
+    siren_vehicle_t *empty = NULL;
+    for (uint32_t i = 0; i < SIREN_VEHICLES; i++) {
+        siren_vehicle_t *entry = &g_siren_vehicles[i];
+        if (entry->actor == actor && entry->vehicle == vehicle) return entry;
+        if (!entry->vehicle && !empty) empty = entry;
+    }
+    return create ? empty : NULL;
+}
+
+void sc3k_mod_siren_position(uint32_t actor, uint32_t vehicle) {
+    if (!cfg()->sim_siren_fix || !siren_actor_valid(actor)) return;
+    const siren_vehicle_t *entry = siren_vehicle(actor, vehicle, 0);
+    MEM32(actor + 0x90u) = entry ? entry->state : 0u;
+}
+
+void sc3k_mod_siren_state(uint32_t actor, uint32_t vehicle, uint32_t state) {
+    if (!siren_actor_valid(actor) || !vehicle) return;
+    siren_vehicle_t *entry = siren_vehicle(actor, vehicle, state != 0u);
+    if (!entry) return;
+    if (!state) {
+        memset(entry, 0, sizeof *entry);
+        return;
+    }
+    entry->actor = actor, entry->vehicle = vehicle, entry->state = state;
+}
+
+void sc3k_mod_siren_remove(uint32_t actor, uint32_t vehicle) {
+    if (!actor || !vehicle) return;
+    for (uint32_t i = 0; i < SIREN_VEHICLES; i++) {
+        siren_vehicle_t *entry = &g_siren_vehicles[i];
+        if (entry->actor == actor && entry->vehicle == vehicle) memset(entry, 0, sizeof *entry);
+    }
+}
+
+void sc3k_mod_siren_started(uint32_t actor) {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("SC3K_PERF") != NULL || getenv("SC3K_TRACE_SIREN") != NULL;
+    if (!trace || !siren_actor_valid(actor)) return;
+    const uint32_t id = MEM32(actor + 0x18u);
+    if (id == 113u || id == 114u || id == 130u) fprintf(stderr, "[siren] started id=%u\n", id);
 }
 
 int sc3k_mod_no_churn_enabled(void) {

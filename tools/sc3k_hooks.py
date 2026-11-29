@@ -49,6 +49,12 @@ int sc3k_mod_sim_run_while_scrolling(void);
 double sc3k_mod_sim_scroll_anim_rate(void);
 uint32_t sc3k_mod_sim_clock_ms(void);
 uint32_t sc3k_mod_siren_threshold(void);
+uint32_t sc3k_mod_dstr256_clamp(uint32_t n);
+uint32_t sc3k_mod_churn_value(uint32_t kind, uint32_t orig);
+void sc3k_mod_siren_position(uint32_t actor_va, uint32_t vehicle_va);
+void sc3k_mod_siren_state(uint32_t actor_va, uint32_t vehicle_va, uint32_t state);
+void sc3k_mod_siren_remove(uint32_t actor_va, uint32_t vehicle_va);
+void sc3k_mod_siren_started(uint32_t actor_va);
 void sc3k_mod_ticker_paint(uint32_t ticker_va);
 uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count);
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);
@@ -64,8 +70,8 @@ class Hook:
     """kind: sub (replace text inside the instruction at va), before/after (insert lines around it),
     entry (after the function's first label), top (after its RECOMP_ENTER)."""
 
-    def __init__(self, hid, mod, rva, kind, code=None, subs=None):
-        self.hid, self.mod, self.rva, self.kind, self.code, self.subs = hid, mod, rva, kind, code, subs or []
+    def __init__(self, hid, mod, rva, kind, code=None, subs=None, expect=None):
+        self.hid, self.mod, self.rva, self.kind, self.code, self.subs, self.expect = hid, mod, rva, kind, code, subs or [], expect
 
     def va(self, bases):
         return bases[self.mod] + self.rva
@@ -75,8 +81,8 @@ def sub(hid, mod, rva, *pairs):
     return Hook(hid, mod, rva, 'sub', subs=list(pairs))
 
 
-def ins(kind, hid, mod, rva, code):
-    return Hook(hid, mod, rva, kind, code=code)
+def ins(kind, hid, mod, rva, code, expect=None):
+    return Hook(hid, mod, rva, kind, code=code, expect=expect)
 
 
 EARLY_RET = 'RECOMP_FLAGS_OUT(); esp += {n}; {{ RECOMP_REGS_OUT(); return; }}'
@@ -143,6 +149,33 @@ def city_hooks():
         ins('entry', 'city.reglist.clear', 'SIMCITY.DLL', 0x2120, 'sc3k_mod_reg_list_clear(ecx);'),
         sub('city.clock_ms', 'SIMCITY.DLL', 0x9D98, ('PUSH32(esp, 0x3E8u);', 'PUSH32(esp, sc3k_mod_sim_clock_ms());')),
     ]
+    return hs
+
+
+def simrun_hooks():
+    hs = [sub('dstr256.%x' % r, 'SIMDSTR.DLL', r,
+              ('RECOMP_ICALL(MEM32(eax + 0x%X));' % off,
+               'RECOMP_ICALL(MEM32(eax + 0x%X)); eax = sc3k_mod_dstr256_clamp(eax);' % off))
+          for r, off in ((0x1E2E5, 0xA8), (0x1E2F4, 0xAC))]
+    globals_by_site = ((0x29503, 0x1005802C, 0), (0x1033B, 0x10057554, 0), (0x187CB, 0x100576E4, 0),
+                       (0x2946E, 0x10058020, 1), (0x102A6, 0x10057548, 1), (0x18749, 0x100576D8, 1),
+                       (0x294CF, 0x10058028, 2), (0x10307, 0x10057550, 2), (0x187A2, 0x100576E0, 2))
+    for r, guest_global, kind in globals_by_site:
+        dense_global = 0x00B00000 + guest_global - 0x10000000
+        hs.append(sub('rci.churn.%x' % r, 'SIMRCI.DLL', r,
+                      ('_flag_b = (uint32_t)(MEM32(0x%X));' % dense_global,
+                       '_flag_b = (uint32_t)(sc3k_mod_churn_value(%du, MEM32(0x%X)));' % (kind, dense_global))))
+    hs += [ins('entry', 'audio.siren.position', 'AUDIO.DLL', 0x134FB,
+               'sc3k_mod_siren_position(ecx, MEM32(esp + 4u));', 'push ebp'),
+           ins('entry', 'audio.siren.remove13', 'AUDIO.DLL', 0x13873,
+               'sc3k_mod_siren_remove(ecx, MEM32(esp + 4u));', 'mov eax, dword ptr [esp + 4]'),
+           ins('entry', 'audio.siren.state', 'AUDIO.DLL', 0x138A8,
+               'sc3k_mod_siren_state(ecx, MEM32(esp + 4u), MEM32(esp + 8u));', 'mov edx, dword ptr [ecx + 0x88]'),
+           ins('entry', 'audio.siren.remove21', 'AUDIO.DLL', 0x13B5A,
+               'sc3k_mod_siren_remove(ecx, MEM32(esp + 4u));', 'mov eax, dword ptr [esp + 4]'),
+           sub('audio.siren.started', 'AUDIO.DLL', 0x1380A,
+               ('RECOMP_ICALL(MEM32(edx + 0x1C));',
+                'sc3k_mod_siren_started(esi); RECOMP_ICALL(MEM32(edx + 0x1C));'))]
     return hs
 
 
@@ -232,7 +265,7 @@ def misc_hooks():
 
 
 def all_hooks():
-    return dirt_hooks() + city_hooks() + spr_hooks() + misc_hooks()
+    return dirt_hooks() + city_hooks() + simrun_hooks() + spr_hooks() + misc_hooks()
 
 
 class HookError(Exception):
@@ -278,6 +311,8 @@ def apply_one(lines, h, va):
         if s < 0:
             raise HookError('%s: no function sub_%08X' % (h.hid, va))
         want = 'L_%08X:' % va if h.kind == 'entry' else 'RECOMP_ENTER(0x%08Xu);' % va
+        if h.expect and not any(('/* 0x%08X: %s */' % (va, h.expect)) in line for line in lines[s + 1:s + 20]):
+            raise HookError('%s: expected lifted instruction `%s` at 0x%08X' % (h.hid, h.expect, va))
         for i in range(s + 1, min(s + 16, len(lines))):
             if lines[i].strip() == want:
                 lines.insert(i + 1, '    %s %s' % (h.code, mk))

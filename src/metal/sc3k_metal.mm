@@ -11,6 +11,7 @@
 #include <cstring>
 #include <mach-o/dyld.h>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "sc3k_metal.h"
@@ -30,6 +31,9 @@ constexpr MTLPixelFormat kDecodedFormat = MTLPixelFormatRGBA8Unorm;
 
 constexpr int kRing = 3;
 constexpr int kMaxFonts = 16;
+constexpr int kAtlasDim = 2048;
+constexpr int kAtlasPad = 1;
+constexpr int kPhases = 4;
 
 struct DecodeParams {
     uint32_t origin[2];
@@ -103,9 +107,27 @@ Viewport layout(sc3k_scale_mode_t mode, int sw, int sh, int dw, int dh) {
 
 static_assert(sizeof(sc3k_gpu_glyph_t) == 28, "sc3k_gpu_glyph_t must match the MSL struct");
 
+/* Mirrors sc3k_vglyph_t in sc3k_shaders.metal. */
+struct alignas(16) VGlyphInst {
+    float dst[4];
+    float vis[4];
+    int32_t atlas_delta[2];
+    int32_t sheet_delta[2];
+    uint16_t sheet_rect[4];
+    uint32_t fg_rgba;
+    uint32_t key;
+};
+static_assert(sizeof(VGlyphInst) == 64, "VGlyphInst must match the MSL struct");
+
 struct FontSheet {
     uint32_t font_id;
     id<MTLTexture> tex;
+    sc3k_vfont_t *vf = nullptr;
+};
+
+/* w == 0 caches a glyph that could not be rasterized. */
+struct AtlasEntry {
+    int x, y, w, h;
 };
 
 NSString *exe_dir() {
@@ -123,11 +145,11 @@ struct sc3k_metal_presenter {
     id<MTLDevice> dev;
     id<MTLCommandQueue> queue;
     id<MTLComputePipelineState> decode[4];
-    id<MTLRenderPipelineState> present, glyph_pso;
+    id<MTLRenderPipelineState> present, glyph_pso, vglyph_pso, vglyph_erase_pso;
     id<MTLSamplerState> nearest, linear;
     id<MTLTexture> src[kRing], ui_mask[kRing];
     id<MTLTexture> decoded, target, presented, fx_out;
-    id<MTLBuffer> glyph_buf[kRing];
+    id<MTLBuffer> glyph_buf[kRing], vglyph_buf[kRing];
     id<MTLFXSpatialScaler> fx;
     dispatch_semaphore_t inflight_sem;
     CAMetalLayer *layer;
@@ -147,6 +169,19 @@ struct sc3k_metal_presenter {
     FontSheet fonts[kMaxFonts];
     int nfonts;
     std::vector<sc3k_gpu_glyph_t> glyphs;
+    /* Vector glyph atlas, rebuilt on a new output scale or when full; a frame in flight keeps the old texture. */
+    int vector_glyphs = 1;
+    id<MTLTexture> atlas;
+    std::unordered_map<uint32_t, AtlasEntry> atlas_map;
+    std::vector<uint8_t> atlas_scratch;
+    float atlas_sx = 0.0f, atlas_sy = 0.0f;
+    int atlas_x = 0, atlas_y = 0, atlas_row_h = 0;
+    bool atlas_full = false;
+
+    ~sc3k_metal_presenter() {
+        for (FontSheet &f : fonts)
+            sc3k_vfont_destroy(f.vf);
+    }
 };
 
 static void wait_idle(sc3k_metal_presenter_t *p) {
@@ -173,7 +208,7 @@ static id<MTLLibrary> load_library(id<MTLDevice> dev) {
         NSURL *url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"sc3k_shaders.metallib"]];
         if (![[NSFileManager defaultManager] fileExistsAtPath:url.path]) continue;
         id<MTLLibrary> lib = [dev newLibraryWithURL:url error:&err];
-        if (lib && [lib newFunctionWithName:@"sc3k_glyph_fs"]) return lib;
+        if (lib && [lib newFunctionWithName:@"sc3k_vglyph_erase_fs"]) return lib;
         fprintf(stderr, "[metal] %s: %s\n", url.path.UTF8String,
                 lib ? "stale (no glyph pipeline)" : err.localizedDescription.UTF8String);
     }
@@ -219,7 +254,9 @@ static int build_pipelines(sc3k_metal_presenter_t *p) {
     }
     p->present = render_pso(p, lib, @"sc3k_present_vs", @"sc3k_present_fs", false);
     p->glyph_pso = render_pso(p, lib, @"sc3k_glyph_vs", @"sc3k_glyph_fs", true);
-    if (!p->present || !p->glyph_pso) return -1;
+    p->vglyph_pso = render_pso(p, lib, @"sc3k_vglyph_vs", @"sc3k_vglyph_fs", true);
+    p->vglyph_erase_pso = render_pso(p, lib, @"sc3k_vglyph_erase_vs", @"sc3k_vglyph_erase_fs", false);
+    if (!p->present || !p->glyph_pso || !p->vglyph_pso || !p->vglyph_erase_pso) return -1;
     MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
     sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
     sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterNearest;
@@ -257,7 +294,9 @@ sc3k_metal_presenter_t *sc3k_metal_create(void *ca_metal_layer_or_null, int head
         for (int i = 0; ok && i < kRing; i++) {
             p->glyph_buf[i] = [p->dev newBufferWithLength:sizeof(sc3k_gpu_glyph_t) * SC3K_MAX_GPU_GLYPHS
                                                   options:MTLResourceStorageModeShared];
-            ok = p->glyph_buf[i] != nil;
+            p->vglyph_buf[i] = [p->dev newBufferWithLength:sizeof(VGlyphInst) * SC3K_MAX_GPU_GLYPHS
+                                                   options:MTLResourceStorageModeShared];
+            ok = p->glyph_buf[i] != nil && p->vglyph_buf[i] != nil;
         }
         if (!ok) {
             delete p;
@@ -365,8 +404,7 @@ static void set_mask_rect(std::vector<uint8_t> *mask, int w, int h, int x0, int 
 }
 
 int sc3k_metal_register_font_sheet(sc3k_metal_presenter_t *p, uint32_t font_id, const uint8_t *pixels_8bit, int w,
-                                   int h, int pitch, uint8_t key_idx, int is_aa) {
-    (void)key_idx, (void)is_aa;
+                                   int h, int pitch, uint8_t key_idx, int is_aa, const sc3k_glyph_cell_t *cells256) {
     if (!p || !pixels_8bit || w <= 0 || h <= 0 || w > kMaxDim || h > kMaxDim || pitch < w) return -1;
     @autoreleasepool {
         id<MTLTexture> t = make_texture(p, MTLPixelFormatR8Uint, w, h, MTLTextureUsageShaderRead, p->cpu_storage);
@@ -375,15 +413,28 @@ int sc3k_metal_register_font_sheet(sc3k_metal_presenter_t *p, uint32_t font_id, 
              mipmapLevel:0
                withBytes:pixels_8bit
              bytesPerRow:(NSUInteger)pitch];
+        /* Face matching takes milliseconds, so it runs before mx is taken. */
+        sc3k_vfont_t *vf = cells256 ? sc3k_vfont_create(pixels_8bit, w, h, pitch, key_idx, is_aa, cells256) : nullptr;
         std::lock_guard<std::mutex> g(p->mx);
         int i = 0;
         while (i < p->nfonts && p->fonts[i].font_id != font_id)
             i++;
-        if (i == kMaxFonts) return -1;
-        p->fonts[i] = {font_id, t};
+        if (i == kMaxFonts) {
+            sc3k_vfont_destroy(vf);
+            return -1;
+        }
+        sc3k_vfont_destroy(p->fonts[i].vf);
+        p->fonts[i] = {font_id, t, vf};
         p->nfonts = std::max(p->nfonts, i + 1);
+        p->atlas_full = true;
         return 0;
     }
+}
+
+void sc3k_metal_set_vector_glyphs(sc3k_metal_presenter_t *p, int enabled) {
+    if (!p) return;
+    std::lock_guard<std::mutex> g(p->mx);
+    p->vector_glyphs = enabled != 0;
 }
 
 void sc3k_metal_set_glyph_overlay(sc3k_metal_presenter_t *p, const sc3k_gpu_glyph_t *glyphs, int count) {
@@ -471,10 +522,85 @@ struct FrameState {
     sc3k_scale_mode_t mode;
     float sharpness;
     Viewport vp;
-    std::vector<id<MTLTexture>> batch_tex;
-    std::vector<int> batch_start, batch_count;
+    std::vector<id<MTLTexture>> batch_tex, vbatch_tex;
+    std::vector<int> batch_start, batch_count, vbatch_start, vbatch_count;
+    int vcount = 0;
+    id<MTLTexture> atlas;
     std::vector<uint8_t> ui_mask;
 };
+
+/* A fresh texture rather than a cleared one: frames still in flight keep sampling the old atlas. */
+static void reset_atlas(sc3k_metal_presenter_t *p, float sx, float sy) {
+    p->atlas = make_texture(p, MTLPixelFormatR8Unorm, kAtlasDim, kAtlasDim, MTLTextureUsageShaderRead, p->cpu_storage);
+    p->atlas_map.clear();
+    p->atlas_sx = sx, p->atlas_sy = sy;
+    p->atlas_x = p->atlas_y = p->atlas_row_h = 0;
+    p->atlas_full = false;
+}
+
+/* Shelf-packs ch's coverage at the current output scale on first use. nullptr means the atlas filled up this frame:
+ * the glyph stays a bitmap and the next frame starts a fresh atlas. */
+static const AtlasEntry *atlas_entry(sc3k_metal_presenter_t *p, int slot, int ch, int phase) {
+    const uint32_t key = (uint32_t)slot << 16 | (uint32_t)ch << 8 | (uint32_t)phase;
+    auto it = p->atlas_map.find(key);
+    if (it != p->atlas_map.end()) return &it->second;
+    const sc3k_vfont_t *vf = p->fonts[slot].vf;
+    int w = 0, h = 0;
+    sc3k_vfont_entry_size(vf, ch, p->atlas_sx, p->atlas_sy, kAtlasPad, &w, &h);
+    if (w <= 0 || h <= 0 || w > kAtlasDim || h > kAtlasDim) return &(p->atlas_map[key] = {0, 0, 0, 0});
+    if (p->atlas_x + w > kAtlasDim) p->atlas_x = 0, p->atlas_y += p->atlas_row_h, p->atlas_row_h = 0;
+    if (p->atlas_y + h > kAtlasDim) {
+        p->atlas_full = true;
+        return nullptr;
+    }
+    p->atlas_scratch.resize((size_t)w * (size_t)h);
+    if (sc3k_vfont_raster(vf, ch, p->atlas_sx, p->atlas_sy, (float)phase / kPhases, kAtlasPad, p->atlas_scratch.data(),
+                          w, h) != 0)
+        return &(p->atlas_map[key] = {0, 0, 0, 0});
+    [p->atlas
+        replaceRegion:MTLRegionMake2D((NSUInteger)p->atlas_x, (NSUInteger)p->atlas_y, (NSUInteger)w, (NSUInteger)h)
+          mipmapLevel:0
+            withBytes:p->atlas_scratch.data()
+          bytesPerRow:(NSUInteger)w];
+    const AtlasEntry e = {p->atlas_x, p->atlas_y, w, h};
+    p->atlas_x += w, p->atlas_row_h = std::max(p->atlas_row_h, h);
+    return &(p->atlas_map[key] = e);
+}
+
+/* Places ch's whole cell at the drawable position the game's cell maps to (origin snapped to a whole row and a
+ * quarter column) and keeps only the record's visible part, widened by the AA pad on sides the cell is not clipped. */
+static bool vector_instance(sc3k_metal_presenter_t *p, int slot, const sc3k_gpu_glyph_t &g, const Viewport &vp,
+                            VGlyphInst *out) {
+    const sc3k_vfont_t *vf = p->fonts[slot].vf;
+    const int ch = g.flags & 0xFF;
+    if (!(g.flags & SC3K_GLYPH_HAS_CHAR) || !sc3k_vfont_has(vf, ch) || !g.src_w || !g.src_h) return false;
+    const sc3k_glyph_cell_t *c = sc3k_vfont_cell(vf, ch);
+    const int ax = g.atlas_x, ay = g.atlas_y, ar = ax + g.atlas_w, ab = ay + g.atlas_h;
+    if (ax < c->l || ay < c->t || ar > c->r || ab > c->b) return false;
+    if (!p->atlas || p->atlas_full) return false;
+    const float sx = p->atlas_sx, sy = p->atlas_sy;
+    const float ox = (float)vp.x + (float)(g.src_x - (ax - c->l)) * sx;
+    int ix = (int)std::floor(ox), phase = (int)std::lround((ox - (float)ix) * kPhases);
+    if (phase == kPhases) ix++, phase = 0;
+    const int oy = (int)std::lround((float)vp.y + (float)(g.src_y - (ay - c->t)) * sy);
+    const AtlasEntry *e = atlas_entry(p, slot, ch, phase);
+    if (!e || !e->w) return false;
+    const float ex0 = (float)(ix - kAtlasPad), ey0 = (float)(oy - kAtlasPad);
+    const float vis[4] = {(float)vp.x + (float)g.src_x * sx, (float)vp.y + (float)g.src_y * sy,
+                          (float)vp.x + (float)(g.src_x + g.src_w) * sx, (float)vp.y + (float)(g.src_y + g.src_h) * sy};
+    const float pad = (float)kAtlasPad;
+    memcpy(out->vis, vis, sizeof vis);
+    out->dst[0] = std::max(ex0, vis[0] - (ax == c->l ? pad : 0.0f));
+    out->dst[1] = std::max(ey0, vis[1] - (ay == c->t ? pad : 0.0f));
+    out->dst[2] = std::min(ex0 + (float)e->w, vis[2] + (ar == c->r ? pad : 0.0f));
+    out->dst[3] = std::min(ey0 + (float)e->h, vis[3] + (ab == c->b ? pad : 0.0f));
+    out->atlas_delta[0] = e->x - (ix - kAtlasPad), out->atlas_delta[1] = e->y - (oy - kAtlasPad);
+    out->sheet_delta[0] = ax - g.src_x, out->sheet_delta[1] = ay - g.src_y;
+    out->sheet_rect[0] = (uint16_t)ax, out->sheet_rect[1] = (uint16_t)ay;
+    out->sheet_rect[2] = (uint16_t)ar, out->sheet_rect[3] = (uint16_t)ab;
+    out->fg_rgba = g.fg_rgba, out->key = g.key_idx;
+    return true;
+}
 
 /* Snapshots settings and copies the glyph overlay into this slot's buffer, one batch per font sheet. */
 static FrameState frame_state(sc3k_metal_presenter_t *p, int dw, int dh) {
@@ -500,23 +626,44 @@ static FrameState frame_state(sc3k_metal_presenter_t *p, int dw, int dh) {
                           (int)glyph.src_x + glyph.src_w + 1, (int)glyph.src_y + glyph.src_h + 1);
     }
     auto *dst = (sc3k_gpu_glyph_t *)p->glyph_buf[p->slot].contents;
+    auto *vdst = (VGlyphInst *)p->vglyph_buf[p->slot].contents;
     int n = 0;
+    const float sx = (float)fs.vp.w / (float)std::max(p->src_w, 1), sy = (float)fs.vp.h / (float)std::max(p->src_h, 1);
+    /* At 1:1 the game's bitmap glyphs are already pixel-exact. */
+    const bool unit = std::fabs(sx - 1.0f) < 0.01f && std::fabs(sy - 1.0f) < 0.01f;
+    const bool vector = p->vector_glyphs && fs.vp.w > 0 && fs.vp.h > 0 && !unit && !p->glyphs.empty();
+    if (vector) {
+        if (sx != p->atlas_sx || sy != p->atlas_sy || p->atlas_full || !p->atlas) reset_atlas(p, sx, sy);
+    }
     for (size_t i = 0; i < p->glyphs.size();) {
         size_t j = i;
         while (j < p->glyphs.size() && p->glyphs[j].font_id == p->glyphs[i].font_id)
             j++;
-        id<MTLTexture> tex = nil;
-        for (int f = 0; f < p->nfonts && !tex; f++)
-            if (p->fonts[f].font_id == p->glyphs[i].font_id) tex = p->fonts[f].tex;
-        if (tex) {
-            memcpy(dst + n, &p->glyphs[i], (j - i) * sizeof *dst);
-            fs.batch_tex.push_back(tex);
-            fs.batch_start.push_back(n);
-            fs.batch_count.push_back((int)(j - i));
-            n += (int)(j - i);
+        int slot = -1;
+        for (int f = 0; f < p->nfonts && slot < 0; f++)
+            if (p->fonts[f].font_id == p->glyphs[i].font_id && p->fonts[f].tex) slot = f;
+        if (slot >= 0) {
+            const int n0 = n, v0 = fs.vcount;
+            for (size_t k = i; k < j; k++) {
+                if (vector && p->fonts[slot].vf && vector_instance(p, slot, p->glyphs[k], fs.vp, vdst + fs.vcount))
+                    fs.vcount++;
+                else
+                    dst[n++] = p->glyphs[k];
+            }
+            if (n > n0) {
+                fs.batch_tex.push_back(p->fonts[slot].tex);
+                fs.batch_start.push_back(n0);
+                fs.batch_count.push_back(n - n0);
+            }
+            if (fs.vcount > v0) {
+                fs.vbatch_tex.push_back(p->fonts[slot].tex);
+                fs.vbatch_start.push_back(v0);
+                fs.vbatch_count.push_back(fs.vcount - v0);
+            }
         }
         i = j;
     }
+    fs.atlas = p->atlas;
     return fs;
 }
 
@@ -551,8 +698,7 @@ static void encode_present(sc3k_metal_presenter_t *p, id<MTLCommandBuffer> cb, i
     [re setFragmentSamplerState:p->nearest atIndex:0];
     [re setFragmentSamplerState:p->linear atIndex:1];
     [re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    if (!fs.batch_tex.empty()) {
-        [re setRenderPipelineState:p->glyph_pso];
+    if (!fs.batch_tex.empty() || fs.vcount) {
         if (vp.x || vp.y || vp.w != (int)dst.width || vp.h != (int)dst.height)
             [re setViewport:(MTLViewport){0.0, 0.0, (double)dst.width, (double)dst.height, 0.0, 1.0}];
         GlyphParams gp = {{(float)dst.width, (float)dst.height},
@@ -563,6 +709,23 @@ static void encode_present(sc3k_metal_presenter_t *p, id<MTLCommandBuffer> cb, i
                           0.0f};
         [re setVertexBytes:&gp length:sizeof gp atIndex:1];
         [re setFragmentBytes:&gp length:sizeof gp atIndex:1];
+        /* Erase the game's bitmap ink under vector glyphs first, so neither the scaled bitmap nor a neighbouring
+         * fallback glyph drawn next is overwritten by it. */
+        if (fs.vcount) {
+            [re setRenderPipelineState:p->vglyph_erase_pso];
+            [re setFragmentTexture:p->decoded atIndex:1];
+            for (size_t b = 0; b < fs.vbatch_tex.size(); b++) {
+                const NSUInteger off = (NSUInteger)fs.vbatch_start[b] * sizeof(VGlyphInst);
+                [re setVertexBuffer:p->vglyph_buf[p->slot] offset:off atIndex:0];
+                [re setFragmentBuffer:p->vglyph_buf[p->slot] offset:off atIndex:0];
+                [re setFragmentTexture:fs.vbatch_tex[b] atIndex:0];
+                [re drawPrimitives:MTLPrimitiveTypeTriangle
+                       vertexStart:0
+                       vertexCount:6
+                     instanceCount:(NSUInteger)fs.vbatch_count[b]];
+            }
+        }
+        if (!fs.batch_tex.empty()) [re setRenderPipelineState:p->glyph_pso];
         for (size_t b = 0; b < fs.batch_tex.size(); b++) {
             [re setVertexBuffer:p->glyph_buf[p->slot]
                          offset:(NSUInteger)fs.batch_start[b] * sizeof(sc3k_gpu_glyph_t)
@@ -572,6 +735,18 @@ static void encode_present(sc3k_metal_presenter_t *p, id<MTLCommandBuffer> cb, i
                    vertexStart:0
                    vertexCount:6
                  instanceCount:(NSUInteger)fs.batch_count[b]];
+        }
+        if (fs.vcount) {
+            [re setRenderPipelineState:p->vglyph_pso];
+            /* The validation layer rejects re-binding the buffer and offset the erase pass left bound. */
+            const bool erase_at_zero = fs.vbatch_start.back() == 0;
+            if (!erase_at_zero || !fs.batch_tex.empty()) [re setVertexBuffer:p->vglyph_buf[p->slot] offset:0 atIndex:0];
+            if (!erase_at_zero) [re setFragmentBuffer:p->vglyph_buf[p->slot] offset:0 atIndex:0];
+            [re setFragmentTexture:fs.atlas atIndex:0];
+            [re drawPrimitives:MTLPrimitiveTypeTriangle
+                   vertexStart:0
+                   vertexCount:6
+                 instanceCount:(NSUInteger)fs.vcount];
         }
     }
     [re endEncoding];

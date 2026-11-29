@@ -1,3 +1,5 @@
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreText/CoreText.h>
 #import <Foundation/Foundation.h>
 
 #include <cmath>
@@ -460,10 +462,10 @@ static void test_glyphs(void) {
     std::vector<uint16_t> black(8 * 8, 0);
     uint8_t sheet[4 * 6] = {};
     sheet[0] = sheet[1] = 1;
-    CHECK(sc3k_metal_register_font_sheet(p, 7, sheet, 4, 4, 6, 0, 0) == 0, "register 1-bit sheet");
-    CHECK(sc3k_metal_register_font_sheet(p, 8, nullptr, 4, 4, 4, 0, 0) == -1, "null sheet");
-    CHECK(sc3k_metal_register_font_sheet(p, 8, sheet, 4, 4, 3, 0, 0) == -1, "short sheet pitch");
-    CHECK(sc3k_metal_register_font_sheet(p, 8, sheet, 0, 4, 4, 0, 0) == -1, "empty sheet");
+    CHECK(sc3k_metal_register_font_sheet(p, 7, sheet, 4, 4, 6, 0, 0, nullptr) == 0, "register 1-bit sheet");
+    CHECK(sc3k_metal_register_font_sheet(p, 8, nullptr, 4, 4, 4, 0, 0, nullptr) == -1, "null sheet");
+    CHECK(sc3k_metal_register_font_sheet(p, 8, sheet, 4, 4, 3, 0, 0, nullptr) == -1, "short sheet pitch");
+    CHECK(sc3k_metal_register_font_sheet(p, 8, sheet, 0, 4, 4, 0, 0, nullptr) == -1, "empty sheet");
     sc3k_gpu_glyph_t g = {};
     g.src_x = 2, g.src_y = 2, g.src_w = 2, g.src_h = 2, g.atlas_w = 2, g.atlas_h = 2;
     g.font_id = 7, g.fg_rgba = 0xFF0000FFu;
@@ -484,7 +486,7 @@ static void test_glyphs(void) {
     for (int y = 1; y < 7; y++)
         memset(aa + y * 8 + 1, 1, 6);
     aa[0] = 0;
-    CHECK(sc3k_metal_register_font_sheet(p, 9, aa, 8, 8, 8, 0, 1) == 0, "register AA sheet");
+    CHECK(sc3k_metal_register_font_sheet(p, 9, aa, 8, 8, 8, 0, 1, nullptr) == 0, "register AA sheet");
     sc3k_gpu_glyph_t two[2] = {g, g};
     two[0].fg_rgba = 0xFF0000FFu;
     two[1] = two[0];
@@ -508,9 +510,157 @@ static void test_glyphs(void) {
 
     int ok = 0;
     for (uint32_t id = 100; id < 120; id++)
-        ok += sc3k_metal_register_font_sheet(p, id, sheet, 4, 4, 6, 0, 0) == 0;
+        ok += sc3k_metal_register_font_sheet(p, id, sheet, 4, 4, 6, 0, 0, nullptr) == 0;
     CHECK(ok == 14, "16 sheet slots in total (%d of 20 new ids fit beside 2)", ok);
-    CHECK(sc3k_metal_register_font_sheet(p, 7, sheet, 4, 4, 6, 0, 0) == 0, "re-registering a known id replaces it");
+    CHECK(sc3k_metal_register_font_sheet(p, 7, sheet, 4, 4, 6, 0, 0, nullptr) == 0,
+          "re-registering a known id replaces it");
+    sc3k_metal_destroy(p);
+}
+
+/* A synthetic .fbf: printable ASCII rasterized 1-bit from Helvetica-Bold (key 16, ink 1, 16-pixel line), plus a
+ * hollow box at 0x80 that no face should claim. */
+struct Sheet {
+    int w = 1024, h = 16;
+    std::vector<uint8_t> px;
+    sc3k_glyph_cell_t cells[256] = {};
+};
+
+static Sheet make_sheet(void) {
+    Sheet s;
+    s.px.assign((size_t)s.w * (size_t)s.h, 16);
+    std::vector<uint8_t> a((size_t)s.w * (size_t)s.h, 0);
+    CGContextRef ctx = CGBitmapContextCreate(a.data(), (size_t)s.w, (size_t)s.h, 8, (size_t)s.w, nullptr,
+                                             (CGBitmapInfo)kCGImageAlphaOnly);
+    CTFontRef font = CTFontCreateWithName(CFSTR("Helvetica-Bold"), 12.0, nullptr);
+    CGContextSetShouldAntialias(ctx, false);
+    int x = 1;
+    for (int ch = 33; ch < 127; ch++) {
+        UniChar u = (UniChar)ch;
+        CGGlyph g;
+        CTFontGetGlyphsForCharacters(font, &u, &g, 1);
+        CGSize adv;
+        CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &g, &adv, 1);
+        const int w = (int)std::ceil(adv.width) + 1;
+        CGPoint pos = CGPointMake(x, 4);
+        CTFontDrawGlyphs(font, &g, &pos, 1, ctx);
+        s.cells[ch] = {x, 0, x + w, s.h, w};
+        x += w + 1;
+    }
+    s.cells[0x80] = {x, 0, x + 7, s.h, 8};
+    for (int y = 3; y < 13; y++)
+        for (int i = 0; i < 7; i++)
+            if (y == 3 || y == 12 || i == 0 || i == 6) a[(size_t)y * (size_t)s.w + (size_t)(x + i)] = 255;
+    CFRelease(font);
+    CGContextRelease(ctx);
+    for (size_t i = 0; i < a.size(); i++)
+        if (a[i] >= 128) s.px[i] = 1;
+    return s;
+}
+
+static int dark_px(const Image &img, int x0, int y0, int x1, int y1, int below) {
+    int n = 0;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++)
+            n += img.at(x, y)[0] < below;
+    return n;
+}
+
+static int partial_px(const Image &img, int x0, int y0, int x1, int y1) {
+    int n = 0;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++)
+            n += img.at(x, y)[0] > 40 && img.at(x, y)[0] < 215;
+    return n;
+}
+
+static void test_vector_glyphs(void) {
+    const Sheet s = make_sheet();
+    CHECK(!sc3k_vfont_create(nullptr, 4, 4, 4, 16, 0, s.cells), "vfont rejects a null sheet");
+    CHECK(!sc3k_vfont_create(s.px.data(), s.w, s.h, s.w - 1, 16, 0, s.cells), "vfont rejects a short pitch");
+    sc3k_vfont_t *vf = sc3k_vfont_create(s.px.data(), s.w, s.h, s.w, 16, 0, s.cells);
+    const char *face = sc3k_vfont_face(vf);
+    CHECK(face && sc3k_vfont_match(vf) > 0.62f, "a face matches the Helvetica-Bold sheet (%s %.3f)", face ? face : "-",
+          (double)sc3k_vfont_match(vf));
+    int letters = 0;
+    for (int ch = 'A'; ch <= 'Z'; ch++)
+        letters += sc3k_vfont_has(vf, ch) + sc3k_vfont_has(vf, ch + 32);
+    CHECK(letters >= 50, "letters fitted as vectors (%d/52)", letters);
+    CHECK(!sc3k_vfont_has(vf, 0x80) && !sc3k_vfont_has(vf, ' ') && !sc3k_vfont_has(vf, -1) && !sc3k_vfont_has(vf, 300),
+          "box glyph, space and out-of-range codes stay bitmaps");
+    int ew = 0, eh = 0;
+    sc3k_vfont_entry_size(vf, 'H', 1.5f, 1.5f, 1, &ew, &eh);
+    std::vector<uint8_t> buf((size_t)ew * (size_t)eh);
+    CHECK(sc3k_vfont_raster(vf, 'H', 1.5f, 1.5f, 0.25f, 1, buf.data(), ew, eh) == 0, "raster 'H' at 1.5x");
+    int ink = 0, part = 0;
+    for (uint8_t v : buf)
+        ink += v > 0, part += v > 0 && v < 255;
+    CHECK(ink > 20 && part > 0, "'H' has ink with anti-aliased edges (%d ink, %d partial)", ink, part);
+    CHECK(sc3k_vfont_raster(vf, 'H', 1.5f, 1.5f, 0.0f, 1, buf.data(), ew - 1, eh) == -1, "short entry buffer");
+    CHECK(sc3k_vfont_raster(vf, 'H', 0.0f, 1.5f, 0.0f, 1, buf.data(), ew, eh) == -1, "zero scale");
+    CHECK(sc3k_vfont_raster(vf, 0x80, 1.5f, 1.5f, 0.0f, 1, buf.data(), ew, eh) == -1, "bitmap-only glyph");
+    sc3k_vfont_destroy(vf);
+
+    std::vector<uint8_t> colour = s.px;
+    for (int i = 0; i < 64; i++)
+        colour[(size_t)i * 3u] = 40;
+    vf = sc3k_vfont_create(colour.data(), s.w, s.h, s.w, 16, 1, s.cells);
+    CHECK(vf && !sc3k_vfont_face(vf) && !sc3k_vfont_has(vf, 'H'), "multicolour sheets stay bitmaps");
+    sc3k_vfont_destroy(vf);
+
+    /* The game drew 'H' black into a white 64x32 frame at (10,8); its record names the character. */
+    const sc3k_glyph_cell_t &c = s.cells['H'];
+    const int cw = c.r - c.l;
+    std::vector<uint16_t> frame(64 * 32, 0xFFFF);
+    for (int y = 0; y < s.h; y++)
+        for (int x = 0; x < cw; x++)
+            if (s.px[(size_t)y * (size_t)s.w + (size_t)(c.l + x)] == 1)
+                frame[(size_t)(8 + y) * 64 + (size_t)(10 + x)] = 0;
+    sc3k_gpu_glyph_t g = {};
+    g.src_x = 10, g.src_y = 8, g.src_w = (uint16_t)cw, g.src_h = (uint16_t)s.h;
+    g.atlas_x = (uint16_t)c.l, g.atlas_y = 0, g.atlas_w = (uint16_t)cw, g.atlas_h = (uint16_t)s.h;
+    g.font_id = 5, g.key_idx = 16, g.flags = (uint16_t)(SC3K_GLYPH_HAS_CHAR | 'H');
+    sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_NEAREST);
+    sc3k_metal_set_drawable_size(p, 90, 45);
+    CHECK(sc3k_metal_register_font_sheet(p, 5, s.px.data(), s.w, s.h, s.w, 16, 0, s.cells) == 0, "register with cells");
+    const int x0 = 13, y0 = 10, x1 = (int)std::ceil((10 + cw) * 1.40625) + 2, y1 = 36;
+
+    g.fg_rgba = 0x00000000u;
+    sc3k_metal_set_glyph_overlay(p, &g, 1);
+    sc3k_metal_upload_and_present(p, frame.data(), 64, 32, 128, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    Image img = readback(p);
+    CHECK(dark_px(img, x0, y0, x1, y1, 250) == 0, "vector mode erases the game's bitmap ink (%d left)",
+          dark_px(img, x0, y0, x1, y1, 250));
+    sc3k_metal_set_vector_glyphs(p, 0);
+    sc3k_metal_upload_and_present(p, frame.data(), 64, 32, 128, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    img = readback(p);
+    CHECK(dark_px(img, x0, y0, x1, y1, 8) > 20, "bitmap mode keeps the scaled bitmap ink");
+
+    g.fg_rgba = 0xFF000000u;
+    sc3k_metal_set_glyph_overlay(p, &g, 1);
+    sc3k_metal_upload_and_present(p, frame.data(), 64, 32, 128, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    const int bitmap_partial = partial_px(readback(p), x0, y0, x1, y1);
+    sc3k_metal_set_vector_glyphs(p, 1);
+    sc3k_metal_upload_and_present(p, frame.data(), 64, 32, 128, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    img = readback(p);
+    const int vec_ink = dark_px(img, x0, y0, x1, y1, 64), vec_partial = partial_px(img, x0, y0, x1, y1);
+    CHECK(vec_ink > 20 && vec_partial > bitmap_partial, "vector 'H' drawn with AA edges (%d ink, %d vs %d partial)",
+          vec_ink, vec_partial, bitmap_partial);
+    CHECK(dark_px(img, 0, 0, 90, y0 - 1, 250) == 0 && dark_px(img, x1 + 1, 0, 90, 45, 250) == 0,
+          "vector glyph stays inside its cell");
+
+    g.src_w = (uint16_t)(cw / 2), g.atlas_w = g.src_w;
+    sc3k_metal_set_glyph_overlay(p, &g, 1);
+    sc3k_metal_upload_and_present(p, frame.data(), 64, 32, 128, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    img = readback(p);
+    const int clip_x = (int)std::ceil((10 + cw / 2) * 1.40625);
+    CHECK(dark_px(img, clip_x + 1, y0, 90, y1, 8) > 0 && dark_px(img, x0, y0, clip_x - 1, y1, 64) > 0,
+          "a clipped record redraws only its visible half; the covered half keeps the frame's pixels");
+
+    sc3k_metal_set_drawable_size(p, 64, 32);
+    g.src_w = (uint16_t)cw, g.atlas_w = g.src_w;
+    sc3k_metal_set_glyph_overlay(p, &g, 1);
+    sc3k_metal_upload_and_present(p, frame.data(), 64, 32, 128, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    CHECK(partial_px(readback(p), 0, 0, 64, 32) == 0, "at 1:1 the pixel-exact bitmap glyph is kept");
     sc3k_metal_destroy(p);
 }
 
@@ -669,7 +819,7 @@ static void test_gpu_thread(void) {
         hle_dd_primary_hook();
     }
     uint8_t sheet[4] = {1, 1, 1, 1};
-    sc3k_ddraw_bridge_register_font(3, sheet, 2, 2, 2, 0, 0);
+    sc3k_ddraw_bridge_register_font(3, sheet, 2, 2, 2, 0, 0, nullptr);
     CHECK(wait_frames(n + 1), "font upload completes before glyph synchronization check");
     sc3k_gpu_glyph_t g = {};
     g.src_x = 4, g.src_y = 4, g.src_w = 2, g.src_h = 2, g.atlas_w = 2, g.atlas_h = 2, g.font_id = 3;
@@ -703,8 +853,8 @@ static void test_gpu_thread(void) {
     hle_dd_primary_hook();
     CHECK(sc3k_ddraw_bridge_tick() == 1, "after stop, tick presents synchronously again");
     CHECK(block_is(readback(p), 16, 16, 8, 8, 0, 255, 0), "cleared glyphs gone");
-    sc3k_ddraw_bridge_register_font(4, nullptr, 2, 2, 2, 0, 0);
-    sc3k_ddraw_bridge_register_font(4, sheet, 2, 2, 1, 0, 0);
+    sc3k_ddraw_bridge_register_font(4, nullptr, 2, 2, 2, 0, 0, nullptr);
+    sc3k_ddraw_bridge_register_font(4, sheet, 2, 2, 1, 0, 0, nullptr);
     CHECK(sc3k_ddraw_bridge_tick() == 0, "invalid font registrations are ignored");
     sc3k_ddraw_bridge_set_presenter(nullptr);
     sc3k_metal_destroy(p);
@@ -723,6 +873,7 @@ int main(int argc, char **argv) {
         test_sharp_and_integer();
         test_ring_dirty();
         test_glyphs();
+        test_vector_glyphs();
         test_ppm(dir);
         test_bridge(dir);
         test_gpu_thread();

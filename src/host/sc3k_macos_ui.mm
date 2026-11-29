@@ -66,8 +66,8 @@ NSString *ns(const char *s) {
     NSSlider *_sharpness, *_volume, *_scrollSpeed, *_dragDivisor, *_deadzone, *_overscroll, *_clock;
     NSTextField *_sharpnessLbl, *_volumeLbl, *_scrollSpeedLbl, *_dragDivisorLbl, *_deadzoneLbl, *_overscrollLbl,
         *_clockLbl;
-    NSButton *_fullscreen, *_gpuGlyphs, *_gpuThread, *_perfHud, *_audio, *_modernCamera, *_edgeSlide, *_arrowsKeep,
-        *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth;
+    NSButton *_fullscreen, *_gpuGlyphs, *_vectorGlyphs, *_gpuThread, *_perfHud, *_audio, *_modernCamera, *_edgeSlide,
+        *_arrowsKeep, *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth;
 }
 
 - (NSPopUpButton *)popup:(const Choice *)choices count:(size_t)n action:(SEL)action {
@@ -174,6 +174,7 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     _clock = [self slider:0 max:1000 label:&_clockLbl];
     _fullscreen = [self check:"Fullscreen (⌘↩)"];
     _gpuGlyphs = [self check:"GPU HiDPI text"];
+    _vectorGlyphs = [self check:"Vector text (redrawn at display resolution)"];
     _gpuThread = [self check:"Dedicated GPU presentation thread"];
     _perfHud = [self check:"[PERF] frame statistics on stderr"];
     _audio = [self check:"Sound enabled"];
@@ -199,6 +200,7 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
         @[ NSGridCell.emptyContentView, _tickerSmooth ],
         @[ NSGridCell.emptyContentView, _fullscreen ],
         @[ NSGridCell.emptyContentView, _gpuGlyphs ],
+        @[ NSGridCell.emptyContentView, _vectorGlyphs ],
         @[ NSGridCell.emptyContentView, _gpuThread ],
         @[ NSGridCell.emptyContentView, _perfHud ],
         @[ NSGridCell.emptyContentView, note("Retina, GPU thread and GPU text changes apply on next launch.") ],
@@ -316,6 +318,7 @@ static int is_on(NSButton *b) {
     set_check(_fullscreen, sc3k_host_is_fullscreen());
     set_check(_tickerSmooth, c->ticker_smooth);
     set_check(_gpuGlyphs, c->gpu_glyphs);
+    set_check(_vectorGlyphs, c->vector_glyphs);
     set_check(_gpuThread, c->gpu_thread);
     set_check(_perfHud, c->perf_hud);
     set_check(_audio, c->audio_enabled);
@@ -332,6 +335,7 @@ static int is_on(NSButton *b) {
         v.enabled = cam;
     _mapSize.enabled = c->big_city_enabled != 0;
     _sharpness.enabled = c->scale_mode == SC3K_SCALE_SHARP || c->scale_mode == SC3K_SCALE_METALFX;
+    _vectorGlyphs.enabled = c->gpu_glyphs != 0;
     [self refreshLabels];
 }
 
@@ -351,6 +355,7 @@ static int is_on(NSButton *b) {
     c->sim_clock_ms = (int)std::lround(_clock.doubleValue / 10.0) * 10;
     c->fullscreen = is_on(_fullscreen);
     c->gpu_glyphs = is_on(_gpuGlyphs);
+    c->vector_glyphs = is_on(_vectorGlyphs);
     c->gpu_thread = is_on(_gpuThread);
     c->perf_hud = is_on(_perfHud);
     c->audio_enabled = is_on(_audio);

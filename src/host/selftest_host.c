@@ -69,6 +69,9 @@ void sc3k_metal_set_scale_mode(sc3k_metal_presenter_t *p, sc3k_scale_mode_t m) {
 void sc3k_metal_set_sharpness(sc3k_metal_presenter_t *p, float s) {
     (void)p, (void)s;
 }
+void sc3k_metal_set_vector_glyphs(sc3k_metal_presenter_t *p, int enabled) {
+    (void)p, (void)enabled;
+}
 void sc3k_metal_get_viewport(sc3k_metal_presenter_t *p, int *vx, int *vy, int *vw, int *vh) {
     g_viewport_queries += p == NULL;
     *vx = *vy = *vw = *vh = 0;

@@ -49,6 +49,7 @@ typedef struct {
     int fullscreen;
     float sharpness;
     int gpu_glyphs;
+    int vector_glyphs; /* glyph_mode = vector (1) | bitmap (0) */
     int gpu_thread;
     int ticker_smooth;
     int modern_camera;

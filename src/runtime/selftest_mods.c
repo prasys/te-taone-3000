@@ -54,10 +54,12 @@ void sc3k_host_set_cursor_argb(const uint32_t *argb, int w, int h, int hot_x, in
 
 static int g_fonts_registered, g_font_w, g_font_key;
 static uint32_t g_font_id;
+static sc3k_glyph_cell_t g_font_cell_b;
 void sc3k_ddraw_bridge_register_font(uint32_t font_id, const uint8_t *px8, int w, int h, int pitch, uint8_t key_idx,
-                                     int is_aa) {
+                                     int is_aa, const sc3k_glyph_cell_t *cells256) {
     (void)px8, (void)h, (void)pitch, (void)is_aa;
     g_fonts_registered++, g_font_id = font_id, g_font_w = w, g_font_key = key_idx;
+    g_font_cell_b = cells256 ? cells256['B'] : (sc3k_glyph_cell_t){-1, -1, -1, -1, -1};
 }
 
 static sc3k_gpu_glyph_t g_glyphs[SC3K_MAX_GPU_GLYPHS];
@@ -549,6 +551,7 @@ static void test_camera(sc3k_config_t *cfg) {
 
 static void test_sim(sc3k_config_t *cfg) {
     section("SIMRUN, clock, LVWRAP, SIRENS, Big City sizes");
+    cfg->sim_siren_fix = 1;
     CHECK(sc3k_mod_sim_run_while_scrolling() && sc3k_mod_sim_scroll_anim_rate() == 60.0, "run while scrolling");
     cfg->sim_run_while_scrolling = 0;
     CHECK(sc3k_mod_sim_scroll_anim_rate() == 0.0, "stock scroll rate 0");
@@ -572,6 +575,40 @@ static void test_sim(sc3k_config_t *cfg) {
     CHECK(grants == 1 && !other, "one siren in 20000 rolls inside the 30 s cooldown (%d)", grants);
     cfg->sim_siren_fix = 0;
     CHECK(sc3k_mod_siren_threshold() == 0x50u, "sirens stock 0x50");
+    cfg->sim_siren_fix = 1;
+    CHECK(sc3k_mod_dstr256_clamp(0u) == 0u && sc3k_mod_dstr256_clamp(256u) == 256u &&
+              sc3k_mod_dstr256_clamp(1024u) == 256u,
+          "disaster scan clamp at 256");
+    CHECK(sc3k_mod_churn_value(0u, 17u) == 17u && sc3k_mod_churn_value(1u, 17u) == 17u &&
+              sc3k_mod_churn_value(2u, 17u) == 17u,
+          "churn defaults preserve game values");
+    cfg->sim_no_churn = 1;
+    CHECK(sc3k_mod_churn_value(0u, 17u) == 0u && sc3k_mod_churn_value(1u, 17u) == 17u &&
+              sc3k_mod_churn_value(2u, 17u) == 17u,
+          "no churn only disables anarchy redevelopment");
+    cfg->sim_no_churn = 0;
+    const uint32_t siren_actor = galloc(0xB8u), siren_vehicle_a = 0x12000100u, siren_vehicle_b = 0x12000200u;
+    MEM32(siren_actor + 0x38u) = 0u, MEM32(siren_actor + 0x90u) = 0xBADu;
+    sc3k_mod_siren_state(siren_actor, siren_vehicle_a, 2u);
+    sc3k_mod_siren_state(siren_actor, siren_vehicle_b, 1u);
+    sc3k_mod_siren_position(siren_actor, siren_vehicle_a);
+    CHECK(MEM32(siren_actor + 0x90u) == 2u, "siren state restored for vehicle A");
+    sc3k_mod_siren_position(siren_actor, siren_vehicle_b);
+    CHECK(MEM32(siren_actor + 0x90u) == 1u, "siren state isolated for vehicle B");
+    sc3k_mod_siren_remove(siren_actor, siren_vehicle_a);
+    sc3k_mod_siren_position(siren_actor, siren_vehicle_a);
+    CHECK(MEM32(siren_actor + 0x90u) == 0u, "removed vehicle has no siren state");
+    sc3k_mod_siren_state(siren_actor, siren_vehicle_b, 0u);
+    sc3k_mod_siren_position(siren_actor, siren_vehicle_b);
+    CHECK(MEM32(siren_actor + 0x90u) == 0u, "zero state clears vehicle entry");
+    MEM32(siren_actor + 0x38u) = 1u;
+    MEM32(siren_actor + 0x90u) = 0xBADu;
+    sc3k_mod_siren_position(siren_actor, siren_vehicle_a);
+    CHECK(MEM32(siren_actor + 0x90u) == 0xBADu, "non-siren actor is untouched");
+    MEM32(siren_actor + 0x38u) = 0u;
+    cfg->sim_siren_fix = 0;
+    sc3k_mod_siren_position(siren_actor, siren_vehicle_b);
+    CHECK(MEM32(siren_actor + 0x90u) == 0xBADu, "siren setting off preserves the stock latch");
     cfg->sim_siren_fix = 1;
     const uint32_t tick = galloc(0x120);
     MEM32(tick + 0x110) = 2u, MEM32(tick + 0x114) = 50u;
@@ -762,11 +799,14 @@ static void test_glyphs(void) {
     sc3k_glyphs_record_draw(font, dst, 10, 20, 'A');
     sc3k_glyphs_record_draw(font, dst, 50, 40, 'B');
     CHECK(g_fonts_registered == 1 && g_font_id == font && g_font_w == 64 && g_font_key == 0, "font sheet registered");
+    CHECK(g_font_cell_b.l == 8 && g_font_cell_b.t == 0 && g_font_cell_b.r == 16 && g_font_cell_b.b == 12,
+          "font cell table forwarded with the sheet ('B' %d,%d-%d,%d)", g_font_cell_b.l, g_font_cell_b.t,
+          g_font_cell_b.r, g_font_cell_b.b);
     method(prim, 5, 5, grect(0, 0, 640, 480), back, grect(0, 0, 640, 480), 0u, 0u);
     const sc3k_gpu_glyph_t *a = glyph_at(10, 20);
     CHECK(g_nglyphs == 2 && a && a->src_w == 8 && a->src_h == 12 && a->atlas_x == 0 && a->fg_rgba == 0xFF0000FFu &&
-              a->font_id == font && a->is_aa,
-          "two glyphs on the primary (%d), red, anti-aliased", g_nglyphs);
+              a->font_id == font && a->is_aa && a->flags == (SC3K_GLYPH_HAS_CHAR | 'A'),
+          "two glyphs on the primary (%d), red, anti-aliased, tagged with their character", g_nglyphs);
 
     method(back, 7, 5, 0u, 40u, back, grect(2, 40, 100, 52), 0u);
     method(prim, 5, 5, grect(0, 0, 640, 480), back, grect(0, 0, 640, 480), 0u, 0u);

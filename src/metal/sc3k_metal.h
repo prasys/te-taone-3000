@@ -2,6 +2,7 @@
 #define SC3K_METAL_H
 
 #include "sc3k_config.h"
+#include "sc3k_vglyph.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -19,7 +20,9 @@ typedef struct sc3k_metal_presenter sc3k_metal_presenter_t;
 
 #define SC3K_MAX_GPU_GLYPHS 4096
 
-/* fg_rgba packs R | (G << 8) | (B << 16) | (A << 24) (0xAABBGGRR, low byte red). */
+/* fg_rgba packs R | (G << 8) | (B << 16) | (A << 24) (0xAABBGGRR, low byte red). With SC3K_GLYPH_HAS_CHAR set,
+ * the low byte of flags is the character, which lets the presenter swap in a vector glyph. */
+#define SC3K_GLYPH_HAS_CHAR 0x100u
 typedef struct {
     uint16_t src_x, src_y, src_w, src_h;
     uint16_t atlas_x, atlas_y, atlas_w, atlas_h;
@@ -39,8 +42,10 @@ void sc3k_metal_set_drawable_size(sc3k_metal_presenter_t *p, int width_px, int h
 void sc3k_metal_set_world_view(sc3k_metal_presenter_t *p, int width_px, int height_px);
 void sc3k_metal_set_palette(sc3k_metal_presenter_t *p, const uint32_t *xrgb256);
 void sc3k_metal_get_viewport(sc3k_metal_presenter_t *p, int *vx, int *vy, int *vw, int *vh);
+/* cells256 (nullable) is the sheet's .fbf cell table; without it the font is only ever drawn as bitmaps. */
 int sc3k_metal_register_font_sheet(sc3k_metal_presenter_t *p, uint32_t font_id, const uint8_t *pixels_8bit, int w,
-                                   int h, int pitch, uint8_t key_idx, int is_aa);
+                                   int h, int pitch, uint8_t key_idx, int is_aa, const sc3k_glyph_cell_t *cells256);
+void sc3k_metal_set_vector_glyphs(sc3k_metal_presenter_t *p, int enabled);
 void sc3k_metal_set_glyph_overlay(sc3k_metal_presenter_t *p, const sc3k_gpu_glyph_t *glyphs, int count);
 
 /* Uploads source framebuffer and renders to CAMetalLayer or offscreen target.
@@ -62,7 +67,7 @@ void sc3k_ddraw_bridge_start_gpu_thread(void);
 void sc3k_ddraw_bridge_stop_gpu_thread(void);
 void sc3k_ddraw_bridge_notify_resize(void);
 void sc3k_ddraw_bridge_register_font(uint32_t font_id, const uint8_t *px8, int w, int h, int pitch, uint8_t key_idx,
-                                     int is_aa);
+                                     int is_aa, const sc3k_glyph_cell_t *cells256);
 void sc3k_ddraw_bridge_set_glyphs(const sc3k_gpu_glyph_t *glyphs, int count);
 void sc3k_ddraw_bridge_set_world_view(int width_px, int height_px);
 void sc3k_ddraw_bridge_set_fps_cap(int cap);

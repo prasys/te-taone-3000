@@ -413,6 +413,7 @@ static void do_apply_live(void *ud) {
     if (g_presenter) {
         sc3k_metal_set_scale_mode(g_presenter, cfg->scale_mode);
         sc3k_metal_set_sharpness(g_presenter, cfg->sharpness);
+        sc3k_metal_set_vector_glyphs(g_presenter, cfg->vector_glyphs);
     }
     if ((cfg->fullscreen != 0) != (sc3k_host_is_fullscreen() != 0)) {
         sc3k_host_set_fullscreen(cfg->fullscreen);
@@ -770,6 +771,7 @@ int main(int argc, char **argv) {
     else if (open_window(cfg) != 0)
         return SDL_Quit(), 1;
     if (cfg->headless) sc3k_metal_set_sharpness(g_presenter, cfg->sharpness);
+    sc3k_metal_set_vector_glyphs(g_presenter, cfg->vector_glyphs);
     sc3k_ddraw_bridge_set_presenter(g_presenter);
     if (cfg->gpu_thread && !cfg->headless) sc3k_ddraw_bridge_start_gpu_thread();
 

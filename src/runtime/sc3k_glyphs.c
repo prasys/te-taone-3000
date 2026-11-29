@@ -29,7 +29,7 @@ typedef struct {
     int32_t c[4];    /* the part still visible: left, top, right, bottom */
     uint16_t sx, sy; /* the cell's origin in the font sheet */
     uint32_t font_id, fg, batch;
-    uint8_t aa, key;
+    uint8_t aa, key, ch;
 } grec_t;
 
 typedef struct {
@@ -144,7 +144,14 @@ static int font_index(uint32_t font) {
         distinct += used[v] && v != f->key;
     f->aa = distinct > 2;
     f->w = w, f->h = h, f->ok = 1;
-    sc3k_ddraw_bridge_register_font(font, px, w, h, pitch, f->key, f->aa);
+    sc3k_glyph_cell_t cells[256];
+    const int have_cells = hle_vm_readable_bytes(tab) >= 256u * 20u;
+    for (uint32_t c = 0; have_cells && c < 256u; c++) {
+        const uint32_t e = tab + c * 20u;
+        cells[c] = (sc3k_glyph_cell_t){(int32_t)MEM32(e), (int32_t)MEM32(e + 4u), (int32_t)MEM32(e + 8u),
+                                       (int32_t)MEM32(e + 12u), (int32_t)MEM32(e + 16u)};
+    }
+    sc3k_ddraw_bridge_register_font(font, px, w, h, pitch, f->key, f->aa, have_cells ? cells : NULL);
     return i;
 }
 
@@ -171,6 +178,7 @@ static int fill_primary_out_locked(void) {
             o->atlas_x = (uint16_t)(g->sx + (g->c[0] - g->x0)), o->atlas_y = (uint16_t)(g->sy + (g->c[1] - g->y0));
             o->atlas_w = o->src_w, o->atlas_h = o->src_h;
             o->font_id = g->font_id, o->fg_rgba = g->fg, o->is_aa = g->aa, o->key_idx = g->key;
+            o->flags = (uint16_t)(SC3K_GLYPH_HAS_CHAR | g->ch);
         }
     }
     return n;
@@ -323,9 +331,17 @@ static void record_draw_locked(uint32_t font_va, uint32_t raster_va, int32_t x, 
     s->n = k;
     grec_t *g = push_rec(s);
     if (!g) return;
-    *g = (grec_t){rc[0],       rc[1],   {rc[0], rc[1], rc[2], rc[3]}, (uint16_t)l,
-                  (uint16_t)t, font_va, text_rgba(font_va),           g_batch,
-                  f->aa,       f->key};
+    *g = (grec_t){rc[0],
+                  rc[1],
+                  {rc[0], rc[1], rc[2], rc[3]},
+                  (uint16_t)l,
+                  (uint16_t)t,
+                  font_va,
+                  text_rgba(font_va),
+                  g_batch,
+                  f->aa,
+                  f->key,
+                  (uint8_t)ch};
     if (surf == g_primary_surf) push_primary_locked();
 }
 

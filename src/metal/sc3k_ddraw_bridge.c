@@ -29,7 +29,8 @@ typedef struct {
     uint8_t *px;
     int w, h;
     uint8_t key;
-    int aa, sent;
+    int aa, sent, has_cells;
+    sc3k_glyph_cell_t cells[256];
 } font_t;
 
 /* Mailbox triple buffer: the guest thread diffs the live primary into `staging` under the machine lock (in
@@ -250,7 +251,8 @@ static void flush_fonts(sc3k_metal_presenter_t *p) {
     for (int i = 0; i < g_br.nfonts; i++) {
         font_t *f = &g_br.fonts[i];
         if (f->sent) continue;
-        if (sc3k_metal_register_font_sheet(p, f->id, f->px, f->w, f->h, f->w, f->key, f->aa) != 0)
+        if (sc3k_metal_register_font_sheet(p, f->id, f->px, f->w, f->h, f->w, f->key, f->aa,
+                                           f->has_cells ? f->cells : NULL) != 0)
             fprintf(stderr, "[ddraw] font sheet %u (%dx%d) rejected\n", f->id, f->w, f->h);
         f->sent = 1;
     }
@@ -363,7 +365,7 @@ void sc3k_ddraw_bridge_notify_resize(void) {
 }
 
 void sc3k_ddraw_bridge_register_font(uint32_t font_id, const uint8_t *px8, int w, int h, int pitch, uint8_t key_idx,
-                                     int is_aa) {
+                                     int is_aa, const sc3k_glyph_cell_t *cells256) {
     if (!px8 || w <= 0 || h <= 0 || w > 4096 || h > 4096 || pitch < w) return;
     uint8_t *copy = malloc((size_t)w * (size_t)h);
     if (!copy) return;
@@ -381,7 +383,9 @@ void sc3k_ddraw_bridge_register_font(uint32_t font_id, const uint8_t *px8, int w
     }
     if (i == g_br.nfonts) g_br.nfonts++;
     free(g_br.fonts[i].px);
-    g_br.fonts[i] = (font_t){font_id, copy, w, h, key_idx, is_aa != 0, 0};
+    font_t *f = &g_br.fonts[i];
+    *f = (font_t){font_id, copy, w, h, key_idx, is_aa != 0, 0, cells256 != NULL, {{0}}};
+    if (cells256) memcpy(f->cells, cells256, sizeof f->cells);
     g_br.fonts_pending = 1;
     pthread_cond_signal(&g_br.cv);
     pthread_mutex_unlock(&g_br.mx);

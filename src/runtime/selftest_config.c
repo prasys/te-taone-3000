@@ -26,13 +26,15 @@ static int nearf(float a, float b) {
 
 static void clear_env(void) {
     static const char *const vars[] = {
-        "SC3K_PRESET",        "SC3K_POTATO",        "SC3K_SCALE_MODE",   "SC3K_RETINA_SCALE",    "SC3K_FPS_CAP",
-        "SC3K_HUD_SCALE",     "SC3K_SKIP_INTRO",    "SC3K_HEADLESS",     "SC3K_AUDIO",           "SC3K_AUDIO_VOLUME",
-        "SC3K_PERF",          "SC3K_PERMISSIVE",    "SC3K_START_W",      "SC3K_START_H",         "SC3K_DUMP_FRAMES",
-        "SC3K_DUMP_DIR",      "SC3K_FULLSCREEN",    "SC3K_SHARPNESS",    "SC3K_GPU_GLYPHS",      "SC3K_GPU_THREAD",
-        "SC3K_TICKER_SMOOTH", "SC3K_MODERN_CAMERA", "SC3K_CAMERA_SPEED", "SC3K_CAMERA_DRAG_DIV", "SC3K_CAMERA_DEADZONE",
-        "SC3K_OVERSCROLL",    "SC3K_EDGE_SLIDE",    "SC3K_ARROWS_KEEP",  "SC3K_BIG_CITY",        "SC3K_MAP_SIZE",
-        "SC3K_SIM_SCROLL",    "SC3K_SIM_CLOCK_MS",  "SC3K_SIREN_FIX",    "SC3K_LV_FIX",          "SC3K_NO_CHURN",
+        "SC3K_PRESET",          "SC3K_POTATO",          "SC3K_SCALE_MODE",    "SC3K_RETINA_SCALE",
+        "SC3K_FPS_CAP",         "SC3K_HUD_SCALE",       "SC3K_SKIP_INTRO",    "SC3K_HEADLESS",
+        "SC3K_AUDIO",           "SC3K_AUDIO_VOLUME",    "SC3K_PERF",          "SC3K_PERMISSIVE",
+        "SC3K_START_W",         "SC3K_START_H",         "SC3K_DUMP_FRAMES",   "SC3K_DUMP_DIR",
+        "SC3K_FULLSCREEN",      "SC3K_SHARPNESS",       "SC3K_GPU_GLYPHS",    "SC3K_GLYPH_MODE",
+        "SC3K_GPU_THREAD",      "SC3K_TICKER_SMOOTH",   "SC3K_MODERN_CAMERA", "SC3K_CAMERA_SPEED",
+        "SC3K_CAMERA_DRAG_DIV", "SC3K_CAMERA_DEADZONE", "SC3K_OVERSCROLL",    "SC3K_EDGE_SLIDE",
+        "SC3K_ARROWS_KEEP",     "SC3K_BIG_CITY",        "SC3K_MAP_SIZE",      "SC3K_SIM_SCROLL",
+        "SC3K_SIM_CLOCK_MS",    "SC3K_SIREN_FIX",       "SC3K_LV_FIX",        "SC3K_NO_CHURN",
     };
     for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
         unsetenv(vars[i]);
@@ -58,6 +60,7 @@ static void check_defaults(void) {
     CHECK(c.fullscreen == 0, "default fullscreen 0");
     CHECK(nearf(c.sharpness, 0.55f), "default sharpness 0.55");
     CHECK(c.gpu_glyphs == 1 && c.gpu_thread == 1, "default gpu glyph/thread on");
+    CHECK(c.vector_glyphs == 1, "default glyph_mode vector");
     CHECK(c.ticker_smooth == 0, "default ticker_smooth off (stock 2 px / 50 ms)");
     CHECK(c.modern_camera == 1, "default modern_camera 1");
     CHECK(nearf(c.camera_scroll_speed, 24.0f), "default scroll speed 24");
@@ -68,7 +71,7 @@ static void check_defaults(void) {
     CHECK(c.big_city_enabled == 1 && c.big_city_size == 512, "default big city 512");
     CHECK(c.sim_run_while_scrolling == 1, "default sim runs while scrolling");
     CHECK(c.sim_clock_ms == 50, "default sim clock 50ms");
-    CHECK(c.sim_siren_fix == 1 && c.sim_lv_wrap_fix == 1, "default sim fixes on");
+    CHECK(c.sim_siren_fix == 0 && c.sim_lv_wrap_fix == 1, "default siren fix off pending live verification; LV fix on");
     CHECK(c.sim_no_churn == 0, "default sim_no_churn 0");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_CUSTOM, "auto fps means default is CUSTOM");
 }
@@ -261,6 +264,7 @@ static void check_env_camera_mods(void) {
     setenv("SC3K_FULLSCREEN", "1", 1);
     setenv("SC3K_SHARPNESS", "0.9", 1);
     setenv("SC3K_GPU_GLYPHS", "0", 1);
+    setenv("SC3K_GLYPH_MODE", "bitmap", 1);
     setenv("SC3K_GPU_THREAD", "0", 1);
     setenv("SC3K_TICKER_SMOOTH", "1", 1);
     setenv("SC3K_MODERN_CAMERA", "0", 1);
@@ -281,6 +285,7 @@ static void check_env_camera_mods(void) {
     CHECK(c.fullscreen == 1, "SC3K_FULLSCREEN applied");
     CHECK(nearf(c.sharpness, 0.9f), "SC3K_SHARPNESS applied");
     CHECK(c.gpu_glyphs == 0 && c.gpu_thread == 0, "SC3K_GPU_GLYPHS/THREAD applied");
+    CHECK(c.vector_glyphs == 0, "SC3K_GLYPH_MODE=bitmap applied");
     CHECK(c.ticker_smooth == 1, "SC3K_TICKER_SMOOTH applied");
     CHECK(c.modern_camera == 0, "SC3K_MODERN_CAMERA applied");
     CHECK(nearf(c.camera_scroll_speed, 41.5f), "SC3K_CAMERA_SPEED applied");
@@ -405,6 +410,7 @@ static void check_ini_roundtrip(void) {
     c.fullscreen = 1;
     c.sharpness = 0.35f;
     c.gpu_glyphs = 0;
+    c.vector_glyphs = 0;
     c.gpu_thread = 0;
     c.ticker_smooth = 1;
     c.modern_camera = 0;
@@ -441,6 +447,7 @@ static void check_ini_roundtrip(void) {
     CHECK(loaded.fullscreen == 1, "round-trip fullscreen");
     CHECK(nearf(loaded.sharpness, 0.35f), "round-trip sharpness");
     CHECK(loaded.gpu_glyphs == 0 && loaded.gpu_thread == 0, "round-trip gpu toggles");
+    CHECK(loaded.vector_glyphs == 0, "round-trip glyph_mode bitmap");
     CHECK(loaded.ticker_smooth == 1, "round-trip ticker_smooth");
     CHECK(loaded.modern_camera == 0, "round-trip modern_camera");
     CHECK(nearf(loaded.camera_scroll_speed, 41.5f), "round-trip scroll speed");
@@ -467,7 +474,7 @@ static void check_ini_roundtrip(void) {
     FILE *f = fopen(ini_path, "w");
     CHECK(f != NULL, "write scripted ini");
     if (f) {
-        fprintf(f, "[graphics]\npreset = potato\nfps_cap = 50\nsharpness = 1.5\n"
+        fprintf(f, "[graphics]\npreset = potato\nfps_cap = 50\nsharpness = 1.5\nglyph_mode = outline\n"
                    "[camera]\noverscroll = 150\ndrag_divisor = 99\nscroll_speed = 1\n"
                    "[mods]\nbig_city_size = 600\nsim_clock_ms = 5000\n"
                    "[audio]\nvolume = 2.0\n"
@@ -485,6 +492,7 @@ static void check_ini_roundtrip(void) {
     CHECK(scripted.headless == 0, "invalid ini bool ignored");
     CHECK(!strcmp(scripted.dump_frames, "2"), "ini dump_frames parsed");
     CHECK(nearf(scripted.sharpness, 0.55f), "out-of-range ini sharpness ignored");
+    CHECK(scripted.vector_glyphs == 1, "unknown ini glyph_mode ignored");
     CHECK(scripted.camera_overscroll == 75, "out-of-range ini overscroll ignored");
     CHECK(scripted.camera_drag_divisor == 3, "out-of-range ini drag divisor ignored");
     CHECK(nearf(scripted.camera_scroll_speed, 24.0f), "out-of-range ini scroll speed ignored");
