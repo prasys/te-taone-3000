@@ -810,6 +810,54 @@ const win32hle_shim win32hle_gdidc[] = {
     {0, 0},
 };
 
+/* ---- SHELL32 ----
+ * SC3U's exchange button opens url:file://...\Res/Text/<lang>/Publish.html, a
+ * launcher page for the long-dead simcity.com exchange; the SC3000 files live on
+ * at Simtropolis. Apart from that page, only http(s) URLs leave the guest. */
+#define SC3K_EXCHANGE_URL "https://community.simtropolis.com/files/category/41-simcity-3000-files/"
+#define SE_ERR_ACCESSDENIED 5u
+#define SE_ERR_NOASSOC 31u
+
+static int url_host_is(const char *url, const char *domain) {
+    const char *h = strstr(url, "://");
+    if (!h) return 0;
+    h += 3;
+    size_t n = strcspn(h, "/:?#"), d = strlen(domain);
+    if (n < d || strncasecmp(h + n - d, domain, d) != 0) return 0;
+    return n == d || h[n - d - 1] == '.';
+}
+
+int sc3k_shell_url(const char *file, char *out, size_t n) {
+    if (!file || !out || !n) return 0;
+    if (!strncasecmp(file, "url:", 4)) file += 4;
+    if (!strncasecmp(file, "file://", 7)) {
+        const char *base = file + strlen(file);
+        while (base > file && base[-1] != '/' && base[-1] != '\\')
+            base--;
+        return strcasecmp(base, "Publish.html") == 0 && snprintf(out, n, "%s", SC3K_EXCHANGE_URL) < (int)n;
+    }
+    if (strncasecmp(file, "http://", 7) != 0 && strncasecmp(file, "https://", 8) != 0) return 0;
+    for (const char *c = file; *c; c++)
+        if ((unsigned char)*c <= ' ' || *c == '"' || (unsigned char)*c >= 0x7F) return 0;
+    const char *url = url_host_is(file, "simcity.com") ? SC3K_EXCHANGE_URL : file;
+    return snprintf(out, n, "%s", url) < (int)n;
+}
+
+static void s_ShellExecuteA(void) {
+    const char *op = ASTR(1), *file = ASTR(2);
+    char url[1024];
+    if (op && *op && strcasecmp(op, "open") != 0) RET(SE_ERR_NOASSOC, 6);
+    if (!sc3k_shell_url(file, url, sizeof url)) {
+        fprintf(stderr, "[shell32] ShellExecuteA(%s): refused\n", file ? file : "");
+        RET(SE_ERR_NOASSOC, 6);
+    }
+    hle_block_begin();
+    int ok = sc3k_host_open_url(url);
+    hle_block_end();
+    fprintf(stderr, "[shell32] open %s -> %s\n", file, ok ? url : "failed");
+    RET(ok ? 42u : SE_ERR_ACCESSDENIED, 6);
+}
+
 static const win32hle_shim g_ext[] = {
     {"Beep", f_Beep},
     {"CreateDirectoryW", f_CreateDirectoryW},
@@ -846,6 +894,7 @@ static const win32hle_shim g_ext[] = {
     {"EnumThreadWindows", u_EnumThreadWindows},
     {"LoadCursorFromFileA", u_LoadCursorFromFileA},
     {"ImmGetDefaultIMEWnd", i_ImmGetDefaultIMEWnd},
+    {"ShellExecuteA", s_ShellExecuteA},
     {0, 0},
 };
 

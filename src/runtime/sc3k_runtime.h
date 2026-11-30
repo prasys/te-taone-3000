@@ -1,6 +1,7 @@
 #ifndef SC3K_RUNTIME_H
 #define SC3K_RUNTIME_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -36,6 +37,8 @@ void sc3k_host_toggle_fullscreen(void);
 void sc3k_host_set_fullscreen(int on);
 int sc3k_host_is_fullscreen(void);
 void sc3k_host_open_settings(void);
+int sc3k_host_open_url(const char *url);
+int sc3k_shell_url(const char *file, char *out, size_t n);
 int sc3k_host_get_viewport(int *vx, int *vy, int *vw, int *vh, int *draw_w, int *draw_h);
 void sc3k_host_apply_live_settings(void);
 

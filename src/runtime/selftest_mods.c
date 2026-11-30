@@ -48,6 +48,10 @@ const char *sc3k_user_dir(void) {
     return "";
 }
 void sc3k_host_set_default_cursor(void) {}
+int sc3k_host_open_url(const char *url) {
+    (void)url;
+    return 0;
+}
 void sc3k_host_set_cursor_argb(const uint32_t *argb, int w, int h, int hot_x, int hot_y) {
     (void)argb, (void)w, (void)h, (void)hot_x, (void)hot_y;
 }

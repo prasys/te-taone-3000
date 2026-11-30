@@ -41,6 +41,10 @@ static uint32_t g_cursor_px0, g_cursor_px_last;
 sc3k_config_t *sc3k_config_global(void) {
     return &g_cfg;
 }
+void sc3k_config_start_size(const sc3k_config_t *cfg, int *out_w, int *out_h) {
+    (void)cfg;
+    *out_w = 1024, *out_h = 768;
+}
 const char *sc3k_game_dir(void) {
     return g_game;
 }
@@ -52,6 +56,11 @@ int sc3k_host_is_headless(void) {
 }
 void sc3k_host_run_on_main(void (*fn)(void *), void *ud) {
     fn(ud);
+}
+static char g_opened_url[256];
+int sc3k_host_open_url(const char *url) {
+    snprintf(g_opened_url, sizeof g_opened_url, "%s", url);
+    return 1;
 }
 void sc3k_host_set_default_cursor(void) {
     g_default_cursor++;
@@ -1036,6 +1045,34 @@ static void test_cxx_uv_net(void) {
     CHECK(call_va(resolve("uv.dll", "uV_Play_FromHandle"), 0, 1, &mv, 0) == 0, "play starts");
     CHECK(call_va(resolve("uv.dll", "uV_is_Playing"), 0, 1, &mv, 0) == 0, "and is done");
     call_va(resolve("uv.dll", "uV_Close"), 0, 1, &mv, 0);
+
+    section("SHELL32 web links");
+    static const char k_exchange[] = "https://community.simtropolis.com/files/category/41-simcity-3000-files/";
+    CHECK(api("shell32.dll", "ShellExecuteA", 6, 0u, gstr("open"), gstr("http://www.simcity.com/"), 0u, 0u, 1u) > 32u &&
+              !strcmp(g_opened_url, k_exchange),
+          "simcity.com opens the Simtropolis SC3000 exchange");
+    CHECK(api("shell32.dll", "ShellExecuteA", 6, 0u, gstr("open"),
+              gstr("url:file://C:\\SC3K\\Apps\\Res/Text/English/Publish.html"), 0u, 0u, 1u) > 32u &&
+              !strcmp(g_opened_url, k_exchange),
+          "the exchange button's Publish.html opens Simtropolis");
+    char u[256];
+    CHECK(!sc3k_shell_url("url:file://C:\\SC3K\\Apps\\Res/Text/English/Other.html", u, sizeof u) &&
+              !sc3k_shell_url("file:///etc/Publish.html.bak", u, sizeof u),
+          "other local files are refused");
+    CHECK(sc3k_shell_url("HTTP://SimCity.com:80/en-us/CityFiles.html", u, sizeof u) && !strcmp(u, k_exchange),
+          "any simcity.com page maps there");
+    CHECK(sc3k_shell_url("https://example.org/a?b=1", u, sizeof u) && !strcmp(u, "https://example.org/a?b=1"),
+          "other web URLs pass through");
+    g_opened_url[0] = 0;
+    CHECK(api("shell32.dll", "ShellExecuteA", 6, 0u, gstr("open"), gstr("C:\\SC3K\\Apps\\SC3U.exe"), 0u, 0u, 1u) ==
+                  31u &&
+              api("shell32.dll", "ShellExecuteA", 6, 0u, 0u, gstr("file:///etc/passwd"), 0u, 0u, 1u) == 31u &&
+              api("shell32.dll", "ShellExecuteA", 6, 0u, gstr("print"), gstr("http://www.simcity.com/"), 0u, 0u, 1u) ==
+                  31u &&
+              !g_opened_url[0],
+          "files, other schemes and verbs are refused");
+    CHECK(!sc3k_shell_url("http://notsimcity.com/", u, sizeof u) || strcmp(u, k_exchange),
+          "look-alike hosts are not remapped");
 
     section("WSOCK32 offline and MSVCRT fail stubs");
     uint32_t wsa = galloc(400);

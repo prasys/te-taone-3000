@@ -428,6 +428,23 @@ void sc3k_host_open_settings(void) {
     if (!sc3k_host_is_headless()) sc3k_host_run_on_main(do_open_settings, NULL);
 }
 
+struct open_url {
+    const char *url;
+    int ok;
+};
+
+static void do_open_url(void *ud) {
+    struct open_url *r = ud;
+    r->ok = SDL_OpenURL(r->url);
+    if (!r->ok) fprintf(stderr, "[host] SDL_OpenURL: %s\n", SDL_GetError());
+}
+
+int sc3k_host_open_url(const char *url) {
+    struct open_url r = {url, 0};
+    if (url && !sc3k_host_is_headless()) sc3k_host_run_on_main(do_open_url, &r);
+    return r.ok;
+}
+
 int sc3k_host_get_viewport(int *vx, int *vy, int *vw, int *vh, int *draw_w, int *draw_h) {
     int dw = 0, dh = 0;
     if (g_main_win) SDL_GetWindowSizeInPixels(g_main_win, &dw, &dh);
