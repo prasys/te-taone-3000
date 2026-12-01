@@ -619,6 +619,114 @@ static void check_game_settings(void) {
     rmdir(dir);
 }
 
+static void check_photo(void) {
+    clear_env();
+    sc3k_config_t c;
+    sc3k_config_defaults(&c);
+    CHECK(c.photo_enabled == 1 && c.photo_dir[0] == 0, "photo mode is on by default, in the Pictures folder");
+    setenv("SC3K_PHOTO", "0", 1);
+    setenv("SC3K_PHOTO_DIR", "/tmp/My Photos", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.photo_enabled == 0 && !strcmp(c.photo_dir, "/tmp/My Photos"), "SC3K_PHOTO and SC3K_PHOTO_DIR applied");
+    setenv("SC3K_PHOTO", "sometimes", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.photo_enabled == 0, "invalid SC3K_PHOTO ignored");
+    unsetenv("SC3K_PHOTO");
+    unsetenv("SC3K_PHOTO_DIR");
+
+    char dir[] = "/tmp/sc3k_photo_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp photo");
+    CHECK(sc3k_config_save(&c, dir) == 0, "save photo settings");
+    sc3k_config_t loaded;
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0 && loaded.photo_enabled == 0 &&
+              !strcmp(loaded.photo_dir, "/tmp/My Photos"),
+          "round-trip photo mode off and a folder with a space");
+    c.photo_enabled = 1, c.photo_dir[0] = 0;
+    CHECK(sc3k_config_save(&c, dir) == 0 && sc3k_config_load(&loaded, dir) == 0 && loaded.photo_enabled == 1 &&
+              loaded.photo_dir[0] == 0,
+          "an empty folder goes back to Pictures");
+
+    char path[512], longdir[400];
+    snprintf(path, sizeof path, "%s/%s", dir, SC3K_CONFIG_FILE);
+    memset(longdir, 'x', sizeof longdir - 1);
+    longdir[sizeof longdir - 1] = 0;
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "write invalid photo settings");
+    if (f) {
+        fprintf(f, "[photo]\nenabled = maybe\ndir = %s\n", longdir);
+        fclose(f);
+    }
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0 && loaded.photo_enabled == 1 && loaded.photo_dir[0] == 0,
+          "an invalid switch and an over-long folder keep the defaults, never a cut-off path");
+    unlink(path);
+    rmdir(dir);
+}
+
+static void check_updates(void) {
+    clear_env();
+    sc3k_config_t c;
+    sc3k_config_defaults(&c);
+    CHECK(c.update_check == 0 && c.update_last_check == 0 && c.update_skipped[0] == 0,
+          "update check is opt-in: off, never run, nothing skipped");
+    setenv("SC3K_UPDATE_CHECK", "1", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.update_check == 1, "SC3K_UPDATE_CHECK=1 turns the check on");
+    setenv("SC3K_UPDATE_CHECK", "sometimes", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.update_check == 1, "invalid SC3K_UPDATE_CHECK ignored");
+    setenv("SC3K_UPDATE_CHECK", "0", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.update_check == 0, "SC3K_UPDATE_CHECK=0 turns the check off");
+    unsetenv("SC3K_UPDATE_CHECK");
+
+    char dir[] = "/tmp/sc3k_updates_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp updates");
+    c.update_check = 1;
+    c.update_last_check = 1796115860123LL;
+    snprintf(c.update_skipped, sizeof c.update_skipped, "0.4.1");
+    CHECK(sc3k_config_save(&c, dir) == 0, "save update settings");
+    sc3k_config_t loaded;
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load update settings");
+    CHECK(loaded.update_check == 1 && loaded.update_last_check == 1796115860123LL &&
+              !strcmp(loaded.update_skipped, "0.4.1"),
+          "round-trip update check, 64-bit last check time and skipped version");
+
+    c.update_check = 0;
+    c.update_skipped[0] = 0;
+    CHECK(sc3k_config_save(&c, dir) == 0, "save cleared update settings");
+    CHECK(sc3k_config_load(&loaded, dir) == 0 && loaded.update_check == 0 && loaded.update_skipped[0] == 0,
+          "an empty skipped version clears the old one");
+
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, SC3K_CONFIG_FILE);
+    static const char *const bad_skips[] = {"v0.4", "0.4-rc1", "0..4", ".4", "4.", "../x", "1.1.1.1.1.1.1.1.1.1.1.1.1"};
+    for (size_t i = 0; i < sizeof bad_skips / sizeof *bad_skips; i++) {
+        FILE *f = fopen(path, "w");
+        CHECK(f != NULL, "write invalid update settings");
+        if (!f) continue;
+        fprintf(f, "[updates]\ncheck = perhaps\nlast_check = -5\nskipped_version = %s\n", bad_skips[i]);
+        fclose(f);
+        sc3k_config_defaults(&loaded);
+        loaded.update_last_check = 42;
+        CHECK(sc3k_config_load(&loaded, dir) == 0 && loaded.update_check == 0 && loaded.update_last_check == 42 &&
+                  loaded.update_skipped[0] == 0,
+              bad_skips[i]);
+    }
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "write junk last_check");
+    if (f) {
+        fprintf(f, "[updates]\nlast_check = 12abc\n");
+        fclose(f);
+    }
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0 && loaded.update_last_check == 0, "junk last_check ignored");
+    unlink(path);
+    rmdir(dir);
+}
+
 static void check_first_run_hint(void) {
     sc3k_config_t c;
     sc3k_config_defaults(&c);
@@ -717,6 +825,8 @@ int main(void) {
     check_dump_frames();
     check_ini_roundtrip();
     check_first_run_hint();
+    check_updates();
+    check_photo();
 
     sc3k_config_t *global = sc3k_config_global();
     CHECK(global != NULL, "global config available");

@@ -602,14 +602,15 @@ static bool vector_instance(sc3k_metal_presenter_t *p, int slot, const sc3k_gpu_
     return true;
 }
 
-/* Snapshots settings and copies the glyph overlay into this slot's buffer, one batch per font sheet. */
-static FrameState frame_state(sc3k_metal_presenter_t *p, int dw, int dh) {
+/* Snapshots settings and copies the glyph overlay into this slot's buffer, one batch per font sheet. A capture
+ * passes the viewport it sized its target from, so rounding can never lay the picture out a pixel differently. */
+static FrameState frame_state(sc3k_metal_presenter_t *p, int dw, int dh, const Viewport *exact) {
     std::lock_guard<std::mutex> g(p->mx);
     FrameState fs;
     fs.mode = p->mode == SC3K_SCALE_METALFX && p->metalfx_ui_nearest ? SC3K_SCALE_NEAREST : p->mode;
     fs.sharpness = p->sharpness;
-    fs.vp = layout(fs.mode, p->src_w, p->src_h, dw, dh);
-    if (dw == p->draw_w && dh == p->draw_h) p->vp = fs.vp;
+    fs.vp = exact ? *exact : layout(fs.mode, p->src_w, p->src_h, dw, dh);
+    if (!exact && dw == p->draw_w && dh == p->draw_h) p->vp = fs.vp;
     if (fs.mode == SC3K_SCALE_METALFX) {
         fs.ui_mask.assign((size_t)p->src_w * (size_t)p->src_h, 0);
         const int status_h = p->src_w > 800 ? kStatusHLarge : kStatusHSmall;
@@ -667,8 +668,9 @@ static FrameState frame_state(sc3k_metal_presenter_t *p, int dw, int dh) {
     return fs;
 }
 
-static void encode_present(sc3k_metal_presenter_t *p, id<MTLCommandBuffer> cb, id<MTLTexture> dst) {
-    FrameState fs = frame_state(p, (int)dst.width, (int)dst.height);
+static void encode_present(sc3k_metal_presenter_t *p, id<MTLCommandBuffer> cb, id<MTLTexture> dst,
+                           const Viewport *exact = nullptr) {
+    FrameState fs = frame_state(p, (int)dst.width, (int)dst.height, exact);
     if (!fs.ui_mask.empty())
         [p->ui_mask[p->slot] replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)p->src_w, (NSUInteger)p->src_h)
                                mipmapLevel:0
@@ -750,7 +752,7 @@ static void encode_present(sc3k_metal_presenter_t *p, id<MTLCommandBuffer> cb, i
         }
     }
     [re endEncoding];
-    if (!p->headless && p->capture_presented) {
+    if (!p->headless && p->capture_presented && !exact) {
         if (!p->presented || p->presented.width != dst.width || p->presented.height != dst.height) {
             MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kTargetFormat
                                                                                          width:dst.width
@@ -835,6 +837,36 @@ int sc3k_metal_upload_and_present(sc3k_metal_presenter_t *p, const void *pixels,
     }
 }
 
+/* Copies a BGRA8 or RGBA8 texture out as RGBA. Call with present_mx held and the queue idle. */
+static int read_texture(sc3k_metal_presenter_t *p, id<MTLTexture> t, uint8_t *out_rgba) {
+    const NSUInteger w = t.width, h = t.height, need = w * h * 4u;
+    id<MTLBuffer> buf = [p->dev newBufferWithLength:need options:MTLResourceStorageModeShared];
+    if (!buf) return -1;
+    id<MTLCommandBuffer> cb = [p->queue commandBuffer];
+    id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+    [be copyFromTexture:t
+                     sourceSlice:0
+                     sourceLevel:0
+                    sourceOrigin:MTLOriginMake(0, 0, 0)
+                      sourceSize:MTLSizeMake(w, h, 1)
+                        toBuffer:buf
+               destinationOffset:0
+          destinationBytesPerRow:w * 4u
+        destinationBytesPerImage:need];
+    [be endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    const uint8_t *s = (const uint8_t *)buf.contents;
+    bool bgra = t.pixelFormat == MTLPixelFormatBGRA8Unorm;
+    for (size_t i = 0; i < need; i += 4) {
+        out_rgba[i + 0] = s[i + (bgra ? 2 : 0)];
+        out_rgba[i + 1] = s[i + 1];
+        out_rgba[i + 2] = s[i + (bgra ? 0 : 2)];
+        out_rgba[i + 3] = s[i + 3];
+    }
+    return 0;
+}
+
 int sc3k_metal_readback_rgba8(sc3k_metal_presenter_t *p, uint8_t *out_rgba, int max_bytes, int *out_w, int *out_h) {
     if (!p) return -1;
     @autoreleasepool {
@@ -850,31 +882,39 @@ int sc3k_metal_readback_rgba8(sc3k_metal_presenter_t *p, uint8_t *out_rgba, int 
         if (!out_rgba) return 0;
         size_t need = (size_t)w * (size_t)h * 4u;
         if (max_bytes < 0 || (size_t)max_bytes < need) return -1;
-        id<MTLBuffer> buf = [p->dev newBufferWithLength:need options:MTLResourceStorageModeShared];
-        if (!buf) return -1;
-        id<MTLCommandBuffer> cb = [p->queue commandBuffer];
-        id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-        [be copyFromTexture:t
-                         sourceSlice:0
-                         sourceLevel:0
-                        sourceOrigin:MTLOriginMake(0, 0, 0)
-                          sourceSize:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1)
-                            toBuffer:buf
-                   destinationOffset:0
-              destinationBytesPerRow:(NSUInteger)w * 4u
-            destinationBytesPerImage:need];
-        [be endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
-        const uint8_t *s = (const uint8_t *)buf.contents;
-        bool bgra = t.pixelFormat == MTLPixelFormatBGRA8Unorm;
-        for (size_t i = 0; i < need; i += 4) {
-            out_rgba[i + 0] = s[i + (bgra ? 2 : 0)];
-            out_rgba[i + 1] = s[i + 1];
-            out_rgba[i + 2] = s[i + (bgra ? 0 : 2)];
-            out_rgba[i + 3] = s[i + 3];
+        return read_texture(p, t, out_rgba);
+    }
+}
+
+/* The frame is drawn again, off screen, exactly as the window shows it: no drawable is read (a CAMetalLayer's
+ * are framebuffer-only) and nothing is presented, so the game's pacing never sees it. */
+uint8_t *sc3k_metal_capture_rgba8(sc3k_metal_presenter_t *p, int *out_w, int *out_h) {
+    if (!p || !out_w || !out_h) return nullptr;
+    @autoreleasepool {
+        std::lock_guard<std::mutex> frame(p->present_mx);
+        wait_idle(p);
+        if (!p->has_frame || !p->decoded) return nullptr;
+        Viewport vp;
+        {
+            std::lock_guard<std::mutex> g(p->mx);
+            vp = layout(p->mode, p->src_w, p->src_h, p->draw_w > 0 ? p->draw_w : p->src_w,
+                        p->draw_h > 0 ? p->draw_h : p->src_h);
         }
-        return 0;
+        if (vp.w <= 0 || vp.h <= 0) return nullptr;
+        id<MTLTexture> shot =
+            make_texture(p, kTargetFormat, vp.w, vp.h, MTLTextureUsageRenderTarget, MTLStorageModePrivate);
+        auto *rgba = shot ? (uint8_t *)malloc((size_t)vp.w * (size_t)vp.h * 4u) : nullptr;
+        if (!rgba) return nullptr;
+        id<MTLCommandBuffer> cb = [p->queue commandBuffer];
+        const Viewport whole = {0, 0, vp.w, vp.h};
+        encode_present(p, cb, shot, &whole);
+        [cb commit];
+        if (read_texture(p, shot, rgba) != 0) {
+            free(rgba);
+            return nullptr;
+        }
+        *out_w = vp.w, *out_h = vp.h;
+        return rgba;
     }
 }
 

@@ -17,6 +17,16 @@ int sc3k_game_set_speed(int speed);
 /* Thread 0: raises the once-a-second check flag; never touches guest memory. */
 void sc3k_autosave_host_tick(void);
 
+/* Any thread. Asks the game thread to load Cities\<file_name> with the game's own Load command once the
+ * main menu is idle; over an open city only when replace is set, and then only between dialogs. 0 when
+ * the name cannot be a guest path. */
+int sc3k_game_open_city(const char *file_name, int replace);
+/* Whether a city was open at the game thread's last check (at most a second old). */
+int sc3k_game_city_open(void);
+/* Any thread: that city's file name without directory or ".sc3", in the guest's Windows-1252; "" when no
+ * city is open or it was never saved. */
+void sc3k_game_city_name(char *out, size_t n);
+
 /* Any thread: the last autosave's result line, for the Settings panel. */
 void sc3k_autosave_status(char *out, size_t n);
 

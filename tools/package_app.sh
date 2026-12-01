@@ -14,6 +14,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="Te Tāone 3000"
 BUNDLE_ID="nz.tetaone.sc3k"
 EXE_NAME="TeTaone3000"
+# The one release number: CMakeLists.txt reads this line for the app and its dev bundle.
 APP_VERSION="0.3.0"
 USER_DATA="$HOME/Library/Application Support/Te Taone 3000"
 
@@ -394,6 +395,37 @@ pl "Delete :LSArchitecturePriority" || true
 pl "Add :LSArchitecturePriority array"
 pl "Add :LSArchitecturePriority:0 string arm64"
 plset NSHumanReadableCopyright string "Built locally from your own GOG copy. For this Mac only. Do not distribute."
+# Double-clicking a city (or terrain, scenario, building) in Finder hands it to the app, which installs it.
+pl "Delete :CFBundleDocumentTypes" || true
+pl "Delete :UTExportedTypeDeclarations" || true
+pl "Add :CFBundleDocumentTypes array"
+pl "Add :UTExportedTypeDeclarations array"
+doc_i=0
+while IFS='|' read -r doc_ext doc_id doc_name; do
+    d=":CFBundleDocumentTypes:$doc_i" u=":UTExportedTypeDeclarations:$doc_i"
+    pl "Add $d dict"
+    pl "Add $d:CFBundleTypeName string \"$doc_name\""
+    pl "Add $d:CFBundleTypeRole string Viewer"
+    pl "Add $d:LSHandlerRank string Owner"
+    pl "Add $d:CFBundleTypeIconFile string TeTaone3000.icns"
+    pl "Add $d:LSItemContentTypes array"
+    pl "Add $d:LSItemContentTypes:0 string $BUNDLE_ID.$doc_id"
+    pl "Add $u dict"
+    pl "Add $u:UTTypeIdentifier string $BUNDLE_ID.$doc_id"
+    pl "Add $u:UTTypeDescription string \"$doc_name\""
+    pl "Add $u:UTTypeConformsTo array"
+    pl "Add $u:UTTypeConformsTo:0 string public.data"
+    pl "Add $u:UTTypeTagSpecification dict"
+    pl "Add $u:UTTypeTagSpecification:public.filename-extension array"
+    pl "Add $u:UTTypeTagSpecification:public.filename-extension:0 string $doc_ext"
+    doc_i=$((doc_i + 1))
+done <<'DOCS'
+sc3|city|SimCity 3000 City
+sct|terrain|SimCity 3000 Terrain
+st3|starter-town|SimCity 3000 Starter Town
+snr|scenario|SimCity 3000 Scenario
+bld|building|SimCity 3000 Building
+DOCS
 plutil -lint "$PLIST" >/dev/null || die "Info.plist is invalid"
 for need in "$RES/TeTaone3000.icns" "$RES/modules_manifest.tsv"; do
     [[ -f "$need" ]] || die "bundle is missing $need"

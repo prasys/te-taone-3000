@@ -21,6 +21,11 @@ int sc3k_eh_addr_in_code(uint32_t va, uint32_t size);
 void sc3k_eh_raise_exception(uint32_t code, uint32_t flags, uint32_t nargs, uint32_t args_va);
 void sc3k_eh_rtl_unwind(uint32_t target_frame, uint32_t target_ip, uint32_t exc_rec, uint32_t ret_val);
 
+/* CMake feeds the one release number from tools/package_app.sh; standalone test builds have none. */
+#ifndef SC3K_APP_VERSION
+#define SC3K_APP_VERSION "dev"
+#endif
+
 /* macOS SDL3 main-thread host services (implemented in src/host/main_macos.c) */
 void *sc3k_host_sdl_window(uint32_t guest_hwnd);
 uint32_t sc3k_host_guest_hwnd(void *sdl_window);
@@ -50,6 +55,14 @@ void sc3k_macos_ui_sync(void);
 void sc3k_macos_ui_set_app_icon(void);
 /* One-time, dismissible quick-keys sheet after the game window first appears. */
 void sc3k_macos_ui_show_first_run_hint(void);
+/* Tells the player what a drop or an Add Content… pick installed; silent when nothing was recorded. */
+struct sc3k_content_result;
+void sc3k_macos_ui_content_report(const struct sc3k_content_result *result);
+/* Main thread only: offers to replace the city being played with Cities/<file_name>, already installed. */
+void sc3k_macos_ui_ask_open_city(const char *file_name);
+/* Opt-in update check (src/host/sc3k_macos_update.mm): the daily automatic one, and the menu's check now. */
+void sc3k_macos_update_start(void);
+void sc3k_macos_update_check_now(void);
 /* What fullscreen gives on the main screen, in points: what Match display resolves to. */
 void sc3k_macos_display_area(int *w, int *h);
 

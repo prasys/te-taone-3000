@@ -1,5 +1,5 @@
 /* Adapted from nanofives/sc3kre re/harness/src/sc3autosave.c and sc3resize.c PAUSEKEY/SPEEDKEYS (MIT).
- * The game's own pause, speed and Save commands, called on the guest thread from the message pump only:
+ * The game's own pause, speed, Save and Load commands, called on the guest thread from the message pump only:
  * the pump runs between frames, outside any engine call, exactly where the File menu's Save runs.
  * Thread 0 never reads guest memory here; it only raises g_check once a second. Every guest pointer is
  * untrusted: objects are matched by vtable and every slot must resolve to lifted code before it is called. */
@@ -27,11 +27,19 @@
 #define SC3U_VARIANT_CTOR 0x0046ECC0u
 #define SC3U_RZSTRING_COPY 0x00406F26u
 #define SC3U_STDSTRING_FREE 0x0040204Bu
+#define SC3U_WINDOW_MANAGER 0x004703A7u
+#define SC3U_MAIN_MENU_PTR 0x004FAA3Cu
+#define SC3U_MAIN_MENU_VT 0x004D2C20u
+#define SC3U_MAIN_MENU_END 0x0043B6C3u
+#define GZWIN_MANAGER_VT (0x006E0000u + 0x2DB80u)
 #define SIMCITY_CITY_VT (0x007D0000u + 0x13260u)
 #define GZSERVICE_MSG_VT (0x00620000u + 0x14618u)
 
 #define SAVE_CMD_CLSID 0x410438DDu
 #define SAVE_CMD_IID 0x006856F7u
+#define LOAD_CMD_CLSID 0x610438A4u
+#define LOAD_SAVED_CITY 0x83172AD7u
+#define MENU_CLOSED 0x712BF5BDu
 #define MSG_SERVER_CLSID 0x64063387u
 #define MSG_SERVER_IID 0xC1085722u
 #define MSG_PAUSE 0xC2A35D7Eu
@@ -41,6 +49,10 @@
 #define CITY_PAUSE_DEPTH 0x140u
 #define CITY_LOCK_COUNT 0x144u
 #define CITY_MIN_BYTES 0x200u
+#define WM_MODAL_WINDOW 0x30u
+#define WM_MODAL_DEPTH 0x194u
+#define WM_MIN_BYTES 0x198u
+#define OPEN_WAIT_MS 60000u
 #define GUEST_PATH_MAX 260
 #define SCRATCH_BYTES 0x400u
 #define SETTLE_MS 20000u
@@ -239,6 +251,158 @@ static int run_save_command(uint32_t city, const char *path, uint32_t s) {
     return ok && !g_call_failed;
 }
 
+/* ---- the Load command, as cWinSC3::DoLoadCity runs it (SC3U 0x0043E718): kind, "ask for a file" off, path ---- */
+
+static void add_argument(uint32_t cmd, uint32_t setter, int nargs, const uint32_t *args) {
+    const uint32_t size = 0x28u, v = gcall(SC3U_OPERATOR_NEW, 0, 1, &size);
+    if (!v || hle_vm_readable_bytes(v) < size) {
+        g_call_failed = 1;
+        return;
+    }
+    gcall(SC3U_VARIANT_CTOR, v, 0, NULL);
+    vcall(v, 0x04u, 0, NULL);
+    vcall(v, setter, nargs, args);
+    vcall(cmd, 0x0Cu, 1, &v);
+    vcall(v, 0x08u, 0, NULL);
+}
+
+static int run_load_command(const char *path, uint32_t s) {
+    const uint32_t pcmd = s, pres = s + 4u, pstr = s + 0x40u;
+    const uint32_t dir = gcall(SC3U_COM_DIRECTOR, 0, 0, NULL);
+    if (!dir) return 0;
+    const uint32_t c[3] = {LOAD_CMD_CLSID, SAVE_CMD_IID, pcmd};
+    if (!(vcall(dir, 0x0Cu, 3, c) & 0xFFu) || !MEM32(pcmd)) return 0;
+    const uint32_t cmd = MEM32(pcmd), len = (uint32_t)strlen(path);
+    const uint32_t kind = LOAD_SAVED_CITY, ask = 0u, str[2] = {pstr, len};
+    memcpy(hle_ptr(pstr), path, len + 1u);
+    add_argument(cmd, 0x54u, 1, &kind);
+    add_argument(cmd, 0x24u, 1, &ask);
+    add_argument(cmd, 0x11Cu, 2, str);
+    int ok = !g_call_failed && (vcall(cmd, 0x2Cu, 0, NULL) & 0xFFu) && vcall(cmd, 0x24u, 0, NULL) >= 1u;
+    if (ok) {
+        vcall(cmd, 0x20u, 1, &pres);
+        const uint32_t r = MEM32(pres), flag = r ? vcall(r, 0xBCu, 0, NULL) : 0;
+        ok = flag && hle_vm_readable_bytes(flag) >= 1u && MEM8(flag);
+        if (r) vcall(r, 0x08u, 0, NULL);
+    }
+    vcall(cmd, 0x08u, 0, NULL);
+    return ok && !g_call_failed;
+}
+
+/* ---- opening a city the player handed to the app ---- */
+
+static atomic_int g_city_open;
+static struct {
+    char path[GUEST_PATH_MAX];
+    int replace;
+    uint64_t since;
+} g_open;
+
+int sc3k_game_city_open(void) {
+    return atomic_load(&g_city_open);
+}
+
+static char g_city_name[GUEST_PATH_MAX];
+
+void sc3k_game_city_name(char *out, size_t n) {
+    if (!out || !n) return;
+    pthread_mutex_lock(&g_status_mx);
+    snprintf(out, n, "%s", g_city_name);
+    pthread_mutex_unlock(&g_status_mx);
+}
+
+int sc3k_game_open_city(const char *file_name, int replace) {
+    char path[GUEST_PATH_MAX];
+    if (!file_name || !*file_name || strpbrk(file_name, "/\\:")) return 0;
+    if ((size_t)snprintf(path, sizeof path, "C:\\SC3K\\Cities\\%s", file_name) >= sizeof path) return 0;
+    pthread_mutex_lock(&g_status_mx);
+    memcpy(g_open.path, path, sizeof path);
+    g_open.replace = replace, g_open.since = sc3k_autosave_clock_ms();
+    pthread_mutex_unlock(&g_status_mx);
+    atomic_store(&g_check, 1);
+    return 1;
+}
+
+static uint32_t window_manager(void) {
+    g_call_failed = 0;
+    const uint32_t wm = gcall(SC3U_WINDOW_MANAGER, 0, 0, NULL);
+    if (g_call_failed || !wm || hle_vm_readable_bytes(wm) < WM_MIN_BYTES) return 0;
+    return MEM32(wm) == GZWIN_MANAGER_VT ? wm : 0;
+}
+
+/* The main menu while it is the only modal window: not under Preferences, Load City or a question box. */
+static uint32_t idle_main_menu(uint32_t wm) {
+    if (!wm || hle_vm_readable_bytes(SC3U_MAIN_MENU_PTR) < 4u) return 0;
+    const uint32_t menu = MEM32(SC3U_MAIN_MENU_PTR);
+    if (!menu || hle_vm_readable_bytes(menu) < 8u || MEM32(menu) != SC3U_MAIN_MENU_VT) return 0;
+    return MEM32(wm + WM_MODAL_DEPTH) == 1u && MEM32(wm + WM_MODAL_WINDOW) == menu ? menu : 0;
+}
+
+static const char *city_busy(uint32_t wm, uint32_t city) {
+    if (MEM32(wm + WM_MODAL_DEPTH) != 0 || MEM32(city + CITY_LOCK_COUNT) != 0) return "a dialog is open";
+    if (hle_input_vk(0x01) >= 0x80u || hle_input_vk(0x02) >= 0x80u || hle_input_vk(0x04) >= 0x80u)
+        return "a mouse button is held";
+    return sc3k_mods_text_field_focused() ? "a text field has focus" : NULL;
+}
+
+/* The menu's own "closed" result ends its loop as a load picked there would. A startup tip that opens
+ * over the new city swallows that message, so it is sent again whenever the menu is the idle top window. */
+static uint32_t g_menu_done;
+
+static void close_loaded_menu(void) {
+    if (!g_menu_done) return;
+    const uint32_t closed = MENU_CLOSED;
+    if (hle_vm_readable_bytes(SC3U_MAIN_MENU_PTR) < 4u || MEM32(SC3U_MAIN_MENU_PTR) != g_menu_done)
+        g_menu_done = 0, fprintf(stderr, "[open] main menu closed\n");
+    else if (idle_main_menu(window_manager()) == g_menu_done)
+        gcall(SC3U_MAIN_MENU_END, g_menu_done, 1, &closed);
+}
+
+/* Loading replaces the open city without the game asking, so that needs the player's yes (replace);
+ * from the main menu the load runs inside the menu's loop, which is then told to end. */
+static void check_open(void) {
+    char path[GUEST_PATH_MAX];
+    pthread_mutex_lock(&g_status_mx);
+    memcpy(path, g_open.path, sizeof path);
+    const int replace = g_open.replace;
+    const uint64_t since = g_open.since;
+    pthread_mutex_unlock(&g_status_mx);
+    const uint32_t city = current_city();
+    atomic_store(&g_city_open, city != 0);
+    close_loaded_menu();
+    if (!path[0]) return;
+    const char *drop = NULL;
+    uint32_t menu = 0;
+    if (city && !replace) {
+        drop = "a city is already open";
+    } else if (city && sc3k_autosave_clock_ms() - since > OPEN_WAIT_MS) {
+        drop = "the game stayed busy";
+    } else {
+        const uint32_t wm = window_manager();
+        if (!wm) return;
+        if (!city) menu = idle_main_menu(wm);
+        if (city ? city_busy(wm, city) != NULL : !menu) return;
+    }
+    pthread_mutex_lock(&g_status_mx);
+    g_open.path[0] = 0;
+    pthread_mutex_unlock(&g_status_mx);
+    if (drop) {
+        fprintf(stderr, "[open] %s not opened: %s; it is in Load City\n", path, drop);
+        return;
+    }
+    const uint64_t t0 = sc3k_autosave_clock_ms();
+    uint32_t esp;
+    const uint32_t s = scratch_open(&esp);
+    g_call_failed = 0;
+    const int ok = run_load_command(path, s);
+    g_esp = esp;
+    if (ok) g_menu_done = menu;
+    close_loaded_menu();
+    atomic_store(&g_city_open, current_city() != 0);
+    fprintf(stderr, "[open] %s %s (%u ms, %s)\n", path, ok ? "loaded" : "FAILED to load",
+            (unsigned)(sc3k_autosave_clock_ms() - t0), menu ? "from the main menu" : "over the open city");
+}
+
 /* ---- files (host side; guest paths resolve through the overlay like the game's own writes) ---- */
 
 static int files_equal(const char *a, const char *b) {
@@ -393,9 +557,25 @@ static void check_due(void) {
     autosave_city(city, c->autosave_slots);
 }
 
+/* Game thread, once a second: thread 0 names photos after the city and may not read guest memory itself. */
+static void latch_city_name(uint32_t city) {
+    char path[GUEST_PATH_MAX] = "";
+    g_call_failed = 0;
+    const uint32_t name = city ? vcall(city, 0x254u, 0, NULL) : 0;
+    if (g_call_failed || !read_rzstring(name, path, sizeof path)) path[0] = 0;
+    char *bs = strrchr(path, '\\'), *fs = strrchr(path, '/');
+    char *slash = bs > fs ? bs : fs, *leaf = slash ? slash + 1 : path, *ext = strrchr(leaf, '.');
+    if (ext && !strcasecmp(ext, ".sc3")) *ext = 0;
+    pthread_mutex_lock(&g_status_mx);
+    snprintf(g_city_name, sizeof g_city_name, "%s", leaf);
+    pthread_mutex_unlock(&g_status_mx);
+}
+
 void sc3k_autosave_pump(void) {
     if (!t_game_thread || g_busy || !atomic_exchange(&g_check, 0)) return;
     g_busy = 1;
+    check_open();
+    latch_city_name(current_city());
     check_due();
     g_busy = 0;
 }

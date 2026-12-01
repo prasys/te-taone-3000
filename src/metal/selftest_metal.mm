@@ -691,6 +691,33 @@ static void test_ppm(const std::string &dir) {
     sc3k_metal_destroy(p);
 }
 
+/* A photo is the picture inside the viewport: scaled as shown, without the bars a wider window adds. */
+static void test_capture(void) {
+    int w = -1, h = -1;
+    CHECK(sc3k_metal_capture_rgba8(nullptr, &w, &h) == nullptr, "capture from a null presenter");
+    sc3k_metal_presenter_t *p = sc3k_metal_create(nullptr, 1, SC3K_SCALE_NEAREST);
+    CHECK(sc3k_metal_capture_rgba8(p, &w, &h) == nullptr, "capture before any frame");
+    const uint16_t c565[8] = {0xF800, 0x07E0, 0x001F, 0xFFFF, 0xF81F, 0x0000, 0x07FF, 0xFFE0};
+    const int rgb[8][3] = {{255, 0, 0},   {0, 255, 0}, {0, 0, 255},   {255, 255, 255},
+                           {255, 0, 255}, {0, 0, 0},   {0, 255, 255}, {255, 255, 0}};
+    sc3k_metal_set_drawable_size(p, 14, 4);
+    sc3k_metal_upload_and_present(p, c565, 4, 2, 8, SC3K_FMT_RGB565, 1, 0, 0, 0, 0);
+    CHECK(px_is(readback(p), 0, 0, 0, 0, 0), "the presented frame is letterboxed");
+    Image shot;
+    uint8_t *rgba = sc3k_metal_capture_rgba8(p, &shot.w, &shot.h);
+    CHECK(rgba && shot.w == 8 && shot.h == 4, "capture is the 2x picture alone (%dx%d)", shot.w, shot.h);
+    if (rgba) shot.rgba.assign(rgba, rgba + (size_t)shot.w * (size_t)shot.h * 4u);
+    free(rgba);
+    bool same = !shot.rgba.empty();
+    for (int i = 0; same && i < 8; i++)
+        same = block_is(shot, i % 4 * 2, i / 4 * 2, 2, 2, rgb[i][0], rgb[i][1], rgb[i][2]);
+    CHECK(same, "captured pixels are the scaled frame");
+    int vx = 0, vw = 0;
+    sc3k_metal_get_viewport(p, &vx, nullptr, &vw, nullptr);
+    CHECK(vx == 3 && vw == 8, "a capture leaves the window's viewport alone (%d, %d)", vx, vw);
+    sc3k_metal_destroy(p);
+}
+
 static uint64_t now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -875,6 +902,7 @@ int main(int argc, char **argv) {
         test_glyphs();
         test_vector_glyphs();
         test_ppm(dir);
+        test_capture();
         test_bridge(dir);
         test_gpu_thread();
         printf("selftest_metal: %d passed, %d failed\n", g_pass, g_fail);

@@ -81,6 +81,13 @@ typedef struct {
     int autosave_minutes; /* 0 = off */
     int autosave_slots;
     int first_run_hint_shown; /* one-time quick-keys sheet in the native UI */
+    /* Opt-in daily check of the GitHub releases feed: when it last ran (Unix seconds) and the release skipped. */
+    int update_check;
+    int64_t update_last_check;
+    char update_skipped[24];
+    /* Photo mode: Cmd+T saves the game's picture as a PNG; an empty dir means the Pictures folder. */
+    int photo_enabled;
+    char photo_dir[256];
     char dump_frames[128];
     char dump_dir[256];
 } sc3k_config_t;

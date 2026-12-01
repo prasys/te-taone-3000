@@ -56,6 +56,9 @@ int sc3k_metal_upload_and_present(sc3k_metal_presenter_t *p, const void *pixels,
 
 int sc3k_metal_readback_rgba8(sc3k_metal_presenter_t *p, uint8_t *out_rgba, int max_bytes, int *out_w, int *out_h);
 int sc3k_metal_dump_ppm(sc3k_metal_presenter_t *p, const char *path);
+/* The last frame as the window shows it (scale mode, sharpening, vector text) without the letterbox bars, as
+ * malloc'd RGBA8 the caller frees; NULL before the first frame. Any thread. */
+uint8_t *sc3k_metal_capture_rgba8(sc3k_metal_presenter_t *p, int *out_w, int *out_h);
 
 const char *sc3k_metal_device_name(sc3k_metal_presenter_t *p);
 int sc3k_metal_has_metalfx(sc3k_metal_presenter_t *p);

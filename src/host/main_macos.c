@@ -21,8 +21,10 @@
 
 #include "sc3k_autosave.h"
 #include "sc3k_config.h"
+#include "sc3k_content.h"
 #include "sc3k_metal.h"
 #include "sc3k_mods.h"
+#include "sc3k_photo.h"
 #include "sc3k_runtime.h"
 
 /* ------------------------------------------------------------ paths */
@@ -475,12 +477,33 @@ void sc3k_host_apply_live_settings(void) {
     sc3k_host_run_on_main(do_apply_live, NULL);
 }
 
-enum { HOTKEY_NONE = 0, HOTKEY_FULLSCREEN, HOTKEY_SETTINGS };
+/* The frame is read back here, on thread 0, which the presenter serialises against the GPU thread itself;
+ * the PNG is encoded and written on sc3k_macos_photo's queue. */
+void sc3k_host_take_photo(void) {
+    int w = 0, h = 0;
+    if (!sc3k_config_global()->photo_enabled || sc3k_host_is_headless()) return;
+    sc3k_macos_photo_save(g_presenter ? sc3k_metal_capture_rgba8(g_presenter, &w, &h) : NULL, w, h);
+}
+
+/* One Cmd+T can arrive twice: AppKit runs the menu item's key equivalent and SDL reports the key to the game
+ * window as well. Whichever comes first takes the photo; the other, moments later, is the same press. */
+#define PHOTO_KEY_GAP_MS 300u
+
+void sc3k_host_photo_key(void) {
+    static uint64_t next_ms;
+    const uint64_t now = SDL_GetTicks();
+    if (now < next_ms) return;
+    next_ms = now + PHOTO_KEY_GAP_MS;
+    sc3k_host_take_photo();
+}
+
+enum { HOTKEY_NONE = 0, HOTKEY_FULLSCREEN, HOTKEY_SETTINGS, HOTKEY_PHOTO };
 
 int sc3k_host_hotkey(uint32_t scancode, uint32_t mod) {
     int gui = (mod & SDL_KMOD_GUI) != 0, alt = (mod & SDL_KMOD_ALT) != 0;
     if (scancode == SDL_SCANCODE_F11 || ((gui || alt) && scancode == SDL_SCANCODE_RETURN)) return HOTKEY_FULLSCREEN;
     if (gui && scancode == SDL_SCANCODE_COMMA) return HOTKEY_SETTINGS;
+    if (gui && scancode == SDL_SCANCODE_T && sc3k_config_global()->photo_enabled) return HOTKEY_PHOTO;
     return HOTKEY_NONE;
 }
 
@@ -492,14 +515,40 @@ static int handle_hotkey(const SDL_Event *ev) {
     if (ev->type == SDL_EVENT_KEY_DOWN && !ev->key.repeat) {
         if (hk == HOTKEY_FULLSCREEN)
             sc3k_host_toggle_fullscreen();
+        else if (hk == HOTKEY_PHOTO)
+            sc3k_host_photo_key();
         else
             sc3k_host_open_settings();
     }
     return 1;
 }
 
+/* Files dropped on the game window, and documents Finder opens with the app (SDL reports both as drops),
+ * install as content; one report covers the whole batch. A lone city is opened instead: at once from the
+ * main menu, and only after the player agrees when it would replace the city being played. */
+static sc3k_content_result_t g_dropped;
+
+static void drop_complete(void) {
+    const char *city = g_dropped.city;
+    if (!city[0])
+        sc3k_macos_ui_content_report(&g_dropped);
+    else if (sc3k_game_city_open())
+        sc3k_macos_ui_ask_open_city(city);
+    else if (sc3k_game_open_city(city, 0))
+        fprintf(stderr, "[content] opening %s\n", city);
+    else
+        sc3k_macos_ui_content_report(&g_dropped);
+    memset(&g_dropped, 0, sizeof g_dropped);
+}
+
 static void handle_event(const SDL_Event *ev) {
     switch (ev->type) {
+    case SDL_EVENT_DROP_FILE:
+        sc3k_content_install(ev->drop.data, g_user_dir, g_game_dir, &g_dropped);
+        break;
+    case SDL_EVENT_DROP_COMPLETE:
+        drop_complete();
+        break;
     case SDL_EVENT_QUIT:
         atomic_fetch_add(&g_quit_requests, 1);
         break;
@@ -637,6 +686,7 @@ void sc3k_macos_ui_open_settings(void) {}
 void sc3k_macos_ui_sync(void) {}
 void sc3k_macos_ui_set_app_icon(void) {}
 void sc3k_macos_ui_show_first_run_hint(void) {}
+void sc3k_macos_update_start(void) {}
 void sc3k_macos_display_area(int *w, int *h) {
     *w = 0, *h = 0;
 }
@@ -673,7 +723,7 @@ static void usage(const char *argv0) {
         "          [--fps-cap N|auto|display] [--scale-mode sharp|integer|nearest|linear|metalfx] [--sharpness 0..1]\n"
         "          [--fullscreen|--windowed] [--map-size 256..1024] [--modern-camera|--no-modern-camera]\n"
         "          [--no-gpu-glyphs] [--no-gpu-thread] [--dump-frames LIST] [--dump-dir DIR] [--permissive]\n"
-        "  Cmd+Return / Alt+Return / F11 toggle fullscreen; Cmd+, opens Settings.\n",
+        "  Cmd+Return / Alt+Return / F11 toggle fullscreen; Cmd+, opens Settings; Cmd+T saves a photo.\n",
         argv0);
 }
 
@@ -753,6 +803,7 @@ static int open_window(const sc3k_config_t *cfg) {
     sc3k_macos_ui_install();
     sc3k_macos_ui_set_app_icon();
     if (cfg->dump_frames[0] == '\0') sc3k_macos_ui_show_first_run_hint();
+    sc3k_macos_update_start();
     if (cfg->fullscreen) sc3k_host_set_fullscreen(1);
     return 0;
 }
@@ -795,7 +846,7 @@ int main(int argc, char **argv) {
     if (nmods <= 0) return 2;
 
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-    SDL_SetAppMetadata("Te Taone 3000", "0.1", "nz.tetaone.sc3k");
+    SDL_SetAppMetadata("Te Taone 3000", SC3K_APP_VERSION, "nz.tetaone.sc3k");
     SDL_InitFlags init =
         SDL_INIT_EVENTS | (cfg->headless ? 0 : SDL_INIT_VIDEO) | (cfg->audio_enabled ? SDL_INIT_AUDIO : 0);
     if (!SDL_Init(init)) return fprintf(stderr, "[host] SDL_Init: %s\n", SDL_GetError()), 1;
@@ -859,6 +910,7 @@ int main(int argc, char **argv) {
         sc3k_autosave_host_tick();
     }
     sc3k_audio_shutdown();
+    sc3k_macos_photo_flush();
     if (!atomic_load(&g_game_done)) {
         fprintf(stderr, "[host] quit requested twice; leaving without the guest\n");
         _exit(0);

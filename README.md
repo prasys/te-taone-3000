@@ -50,6 +50,8 @@ The installer app carries its own cmake, ninja, innoextract, SDL3 and Python whe
 
 - **⌘ Return** — Fullscreen
 - **⌘ ,** — Settings: resolution, scaling, text, camera, autosave, speed keys and simulation options
+- **⌘ T** — Take a photo of the game, saved in your Pictures folder
+- **Te Tāone 3000 → About Te Tāone 3000** — the version you are running, credits and licence
 - **P** — Pause or resume
 - **1–4** — Set game speed
 - **W A S D** — Move the camera
@@ -96,6 +98,19 @@ Your saved cities and settings live in `~/Library/Application Support/Te Taone 3
 
 Pull the latest version of this repository and run the same command again. If the game data hasn't changed, it finishes in about 11 seconds because the packer reuses its cache in `~/Library/Caches/te-taone-3000/`. Add `--clean` to throw the cache away and start fresh. Your saves stay put either way. With the installer app, download (or build) the new version and run it again; it rebuilds into the same cache and replaces the app it made earlier.
 
+### Checking for updates
+
+The game does not look for updates unless you ask it to. Out of the box it makes no network request for this at all.
+
+- **Te Tāone 3000 → Check for Updates…** asks GitHub once, right now, which release is newest, and tells you whether you are up to date.
+- **Settings → Game → Check for updates automatically** (off by default) does the same check by itself, at most once a day, a few seconds after the game starts. It stays quiet when you are offline or the check fails.
+
+What is sent: one plain web request to `api.github.com` for this project's public list of releases. It carries no identifier and nothing about you, your Mac or your cities; like any web request it shows GitHub your IP address.
+
+When a newer release exists you are shown its version and what changed, with these choices: **Download Installer**, **View Release Page**, **Remind Me Later** and **Skip This Version**. Download Installer saves the installer disk image into your Downloads folder, checks it against the SHA-256 checksum published with the release, and deletes it if they differ. Nothing is installed, opened or replaced for you: the game is built on your Mac from your own GOG installer, so to update you open the new installer and click Build again. That reuses the cache and your cities and settings are kept.
+
+To switch the automatic check off again, untick the box in Settings, or launch with `SC3K_UPDATE_CHECK=0`.
+
 ### Keep the app to yourself
 
 The app you build has your own game files inside it, so please keep it on your own Mac. Don't upload it, share it or send it to anyone. The packer has no upload step, and none should be added.
@@ -115,11 +130,38 @@ The game plays as it always did, with a few extra keys.
 | Pause and resume | `P`                                                                   |
 | Game speed       | `1` Turtle, `2` Llama, `3` Cheetah, `4` African Swallow               |
 | Settings         | `Cmd`+`,`                                                             |
+| Take a photo     | `Cmd`+`T`                                                             |
 
 
 While you're typing in a text box, the camera keys and `P` and `1` to `4` leave you alone, so naming a city works as normal.
 
 Autosave is on by default. Every 10 minutes the game saves a copy of your city next to the original as `<city> (auto 1).sc3`, with older copies moving down to `(auto 2)` and `(auto 3)`. Your own city file is never overwritten. To go back to an autosave, open it with Load City like any other city. You can change how often it saves, or turn it off, on the Game tab in Settings.
+
+**Photos.** Press `Cmd`+`T` (or choose **File → Take Photo**) to save a picture of the game as a PNG in `Pictures/Te Tāone 3000`. You hear the camera shutter and a small note names the file; the game keeps running and keeps the keyboard. The picture is the game exactly as the window shows it, with the scaling and sharp text you've chosen and without the black bars around it, so a bigger window or fullscreen gives a bigger photo. Files are named after the city and the time, such as `Wellington 2026-12-01 at 21.30.05.png`, and a photo is never overwritten. **File → Show Photos in Finder** opens the folder. The toolbar and status bar are part of the picture: the game draws them into the same image as the city, so there is no way to hide them yet. If macOS won't let the game write to Pictures, the photo goes to `~/Library/Application Support/Te Taone 3000/Photos` instead and the note says so. Photo mode can be switched off on the Photo tab in Settings.
+
+## Adding cities, terrains and scenarios
+
+You can add cities and other files you've downloaded (for example from [Simtropolis](https://community.simtropolis.com/files/category/41-simcity-3000-files/), which the globe button in the city toolbar opens) without touching the app:
+
+- **Drop them on the game window**, or
+- open **Settings → Content** and drop them on the box there, or click **Add Content…** (also in the File menu), or
+- **double-click a city** in Finder (apps built with this version register the file types).
+
+**Double-clicking one city opens it.** The game starts (if it isn't running) and goes straight into that city, with no need to find it in Load City. Dropping a single `.sc3` on the game window does the same. If you are already playing a city, the game asks first, because opening another one closes yours and anything you haven't saved is lost; choose **Not Now** and the new city simply waits in Load City. Several files at once, folders, zips and anything that isn't a city are only added, as described below.
+
+It takes single files, whole folders and `.zip` downloads, and sorts each file into the right place:
+
+| File | What it is |
+| ---- | ---------- |
+| `.sc3` | City (shows up in Load City) |
+| `.sct` | Terrain |
+| `.st3` | Starter town |
+| `.snr`, with its `.ssc` script | Scenario |
+| `.bld` | Building Architect building. Kept in the Buildings folder; the game can't place these in cities yet |
+
+Files are copied, so your downloads stay where they are. Nothing is ever overwritten: if a different city with the same name is already there, the new one is added as `Name (2).sc3`. New cities show up the next time you open the Load City window.
+
+**File → Show Cities in Finder** opens the folder with your saved and added cities (`~/Library/Application Support/Te Taone 3000/overlay/SC3K/Cities/`). The cities that came with the game stay inside the app.
 
 ## Settings
 
@@ -169,9 +211,15 @@ P pauses; 1–4 set speed (Turtle, Llama, Cheetah, African Swallow) turns the pa
 
 Autosave can run every 5, 10, 15, 30 or 60 minutes, or be Off. Ten minutes is the default. It uses the game's own Save, and it waits while a dialog is open, while you hold a mouse button or type, and for 20 seconds after a city loads. The game pauses for about a second while it writes. Autosave files kept sets how many copies to keep (3 by default), and the oldest one is replaced when a new one is written. Last autosave tells you what the most recent autosave did.
 
+Check for updates automatically is off by default. Turn it on to have the game ask GitHub once a day whether a newer release exists; see [Checking for updates](#checking-for-updates) for what is sent.
+
 ### Audio
 
 Sound enabled and Volume.
+
+### Photo
+
+Photo mode: ⌘T saves a picture of the game is on by default. Untick it to hand `Cmd`+`T` back to the game; File → Take Photo is greyed out while it is off. Saved in shows where photos go, and Show Photos in Finder opens that folder.
 
 ## Troubleshooting
 

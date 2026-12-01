@@ -24,6 +24,15 @@ set(SC3K_LIFTED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/work/lifted" CACHE PATH "Lifted
 set(SC3K_RECOMP_DEFS RECOMP_X87_RING RECOMP_MEM_BASE=0x100000000000ull)
 set(SC3K_WARN -Wall -Wextra -Werror)
 
+# tools/package_app.sh owns the release number (build_installer.sh stamps it there); the app reads the same one.
+set(SC3K_PACKAGE_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tools/package_app.sh")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SC3K_PACKAGE_SCRIPT}")
+file(STRINGS "${SC3K_PACKAGE_SCRIPT}" SC3K_APP_VERSION REGEX "^APP_VERSION=\"[0-9.]+\"$")
+string(REGEX REPLACE "^APP_VERSION=\"([0-9.]+)\"$" "\\1" SC3K_APP_VERSION "${SC3K_APP_VERSION}")
+if(NOT SC3K_APP_VERSION MATCHES "^[0-9]+(\\.[0-9]+)*$")
+    message(FATAL_ERROR "cannot read APP_VERSION from ${SC3K_PACKAGE_SCRIPT}")
+endif()
+
 set(SC3K_FRAMEWORKS
     "-framework Metal"
     "-framework QuartzCore"
@@ -31,6 +40,7 @@ set(SC3K_FRAMEWORKS
     "-framework AudioToolbox"
     "-framework CoreGraphics"
     "-framework CoreText"
+    "-framework ImageIO"
     "-framework Foundation"
     "-weak_framework MetalFX"
 )
@@ -105,15 +115,17 @@ if(SC3K_BUILD_SELFTESTS)
         "${SC3K_SRC}/host/selftest_host.c"
         "${SC3K_SRC}/host/guest_eh_posix.c"
         "${SC3K_SRC}/host/main_macos.c"
+        "${SC3K_SRC}/runtime/sc3k_content.c"
         "${WIN32HLE_DIR}/host_lite.c"
         "${WIN32HLE_DIR}/guest_mem.c")
     target_include_directories(selftest_host PRIVATE "${SC3K_SRC}/metal" "${SC3K_SRC}/runtime")
     target_include_directories(selftest_host SYSTEM PRIVATE "${WIN32HLE_DIR}" "${RECOMP32_DIR}")
     target_compile_definitions(selftest_host PRIVATE ${SC3K_RECOMP_DEFS} SC3K_HOST_NO_MAIN)
-    target_link_libraries(selftest_host PRIVATE sc3k_config SDL3::SDL3)
+    target_link_libraries(selftest_host PRIVATE sc3k_config SDL3::SDL3 z)
     target_link_options(selftest_host PRIVATE "-Wl,-stack_size,0x4000000")
     set_source_files_properties("${SC3K_SRC}/host/selftest_host.c" "${SC3K_SRC}/host/guest_eh_posix.c"
-                                "${SC3K_SRC}/host/main_macos.c" TARGET_DIRECTORY selftest_host
+                                "${SC3K_SRC}/host/main_macos.c" "${SC3K_SRC}/runtime/sc3k_content.c"
+                                TARGET_DIRECTORY selftest_host
                                 PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
     set_source_files_properties("${WIN32HLE_DIR}/host_lite.c" "${WIN32HLE_DIR}/guest_mem.c"
                                 TARGET_DIRECTORY selftest_host
@@ -139,11 +151,13 @@ if(EXISTS "${SC3K_LIFTED_DIR}/lifted_sources.cmake")
         "${SC3K_SRC}/host/main_macos.c"
         "${SC3K_SRC}/host/guest_eh_posix.c"
         "${SC3K_SRC}/host/sc3k_macos_ui.mm"
+        "${SC3K_SRC}/host/sc3k_macos_update.mm"
+        "${SC3K_SRC}/host/sc3k_macos_photo.mm"
         ${SC3K_RUNTIME_SRCS}
         ${SC3K_METALLIB}
         ${SC3K_APP_ICON})
     target_include_directories(TeTaone3000 PRIVATE "${SC3K_SRC}/runtime" "${SC3K_SRC}/metal")
-    target_compile_definitions(TeTaone3000 PRIVATE ${SC3K_RECOMP_DEFS})
+    target_compile_definitions(TeTaone3000 PRIVATE ${SC3K_RECOMP_DEFS} SC3K_APP_VERSION="${SC3K_APP_VERSION}")
     target_compile_options(TeTaone3000 PRIVATE ${SC3K_WARN} -O2 -g -fwrapv -fno-strict-aliasing
                            $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(TeTaone3000 PRIVATE sc3k_lifted sc3k_metal sc3k_config win32hle_sc3k SDL3::SDL3 z m pthread
@@ -156,7 +170,10 @@ if(EXISTS "${SC3K_LIFTED_DIR}/lifted_sources.cmake")
         MACOSX_BUNDLE_BUNDLE_NAME "Te Taone 3000"
         MACOSX_BUNDLE_GUI_IDENTIFIER "nz.tetaone.sc3k"
         MACOSX_BUNDLE_EXECUTABLE_NAME "TeTaone3000"
-        MACOSX_BUNDLE_ICON_FILE "TeTaone3000.icns")
+        MACOSX_BUNDLE_ICON_FILE "TeTaone3000.icns"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${SC3K_APP_VERSION}"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${SC3K_APP_VERSION}"
+        MACOSX_BUNDLE_LONG_VERSION_STRING "${SC3K_APP_VERSION} (dev build)")
     if(SC3K_METALLIB)
         set_source_files_properties("${SC3K_METALLIB}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources GENERATED TRUE)
     endif()

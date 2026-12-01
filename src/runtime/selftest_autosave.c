@@ -1,5 +1,6 @@
-/* selftest_autosave: P / 1-4 keys and the rolling autosave (sc3k_autosave.c) through the real input queue and
- * PeekMessage pump hook, with fake lifted functions at the game's own VAs standing in for the Save command chain. */
+/* selftest_autosave: P / 1-4 keys, the rolling autosave and opening a city (sc3k_autosave.c) through the real
+ * input queue and PeekMessage pump hook, with fake lifted functions at the game's own VAs standing in for the
+ * Save and Load command chains. */
 #include "sc3k_autosave.h"
 #include "sc3k_config.h"
 #include "win32hle.h"
@@ -84,11 +85,19 @@ static uint64_t fake_clock(void) {
 #define F_CITY_SETNAME 0x00DF00E0u
 #define F_FW_SERVICE 0x00DF00F0u
 #define F_MSG_POST 0x00DF0100u
+#define F_VAR_SETUINT 0x00DF0110u
+#define F_VAR_SETBOOL 0x00DF0120u
+#define MAIN_MENU_PTR 0x004FAA3Cu
+#define MAIN_MENU_VT 0x004D2C20u
+#define WM_VT 0x0070DB80u
+#define LOAD_CLSID 0x610438A4u
 
 static uint32_t g_city, g_dir, g_cmd, g_var_vt, g_res, g_flag, g_srv;
 static uint32_t g_clsid, g_lock_at_exec, g_posts, g_post_id, g_post_arg;
 static int g_exec_ok = 1, g_copies, g_frees, g_cmd_releases, g_var_refs, g_execs;
 static char g_var_path[512], g_content[64] = "v1";
+static uint32_t g_wm, g_menu, g_var_uint, g_var_bool = 99u, g_modal_at_load, g_menu_end_code, g_menu_end_this;
+static int g_loads, g_menu_ends, g_tip;
 
 static uint32_t galloc(uint32_t n) {
     void *p = hle_alloc(n);
@@ -159,6 +168,14 @@ static void f_cmd_count(void) {
 }
 /* Like the game: write the file, then point the city's name at it. */
 static void f_cmd_execute(void) {
+    if (g_clsid == LOAD_CLSID) {
+        g_loads++;
+        g_modal_at_load = MEM32(g_wm + 0x194u);
+        if (g_exec_ok) MEM32(MEM32(APP_PTR) + 0x48u) = g_city;
+        if (g_exec_ok && g_tip) MEM32(g_wm + 0x194u) = 2u, MEM32(g_wm + 0x30u) = g_menu + 0x80u;
+        RET(g_exec_ok, 0);
+        return;
+    }
     g_execs++;
     g_lock_at_exec = MEM32(g_city + 0x144u);
     if (g_exec_ok) {
@@ -181,6 +198,23 @@ static void f_var_release(void) {
 static void f_var_setstr(void) {
     snprintf(g_var_path, sizeof g_var_path, "%.*s", (int)A32(1), (const char *)hle_ptr(A32(0)));
     RET(1, 2);
+}
+static void f_var_setuint(void) {
+    g_var_uint = A32(0);
+    RET(1, 1);
+}
+static void f_var_setbool(void) {
+    g_var_bool = A32(0);
+    RET(1, 1);
+}
+static void f_wm(void) {
+    RET(g_wm, 0);
+}
+/* Like the game: the menu's loop ends and ActivateMainMenu clears its pointer. */
+static void f_menu_end(void) {
+    g_menu_ends++, g_menu_end_this = g_ecx, g_menu_end_code = A32(0);
+    MEM32(MAIN_MENU_PTR) = 0u, MEM32(g_wm + 0x194u) = 0u, MEM32(g_wm + 0x30u) = 0u;
+    RET(1, 1);
 }
 static void f_res_release(void) {
     RET(0, 0);
@@ -217,7 +251,9 @@ static void f_msg_post(void) {
 const recomp_dispatch_entry_t recomp_dispatch_table[] = {
     {0x0040204Bu, f_str_free},
     {0x00406F26u, f_rz_copy},
+    {0x0043B6C3u, f_menu_end},
     {0x0046ECC0u, f_var_ctor},
+    {0x004703A7u, f_wm},
     {0x00484573u, f_dir},
     {0x004B4890u, f_new},
     {F_DIR_CREATE, f_dir_create},
@@ -237,6 +273,8 @@ const recomp_dispatch_entry_t recomp_dispatch_table[] = {
     {F_CITY_SETNAME, f_city_setname},
     {F_FW_SERVICE, f_fw_service},
     {F_MSG_POST, f_msg_post},
+    {F_VAR_SETUINT, f_var_setuint},
+    {F_VAR_SETBOOL, f_var_setbool},
 };
 const uint32_t recomp_dispatch_count = sizeof recomp_dispatch_table / sizeof *recomp_dispatch_table;
 
@@ -253,6 +291,9 @@ static void build_game(void) {
     g_var_vt = vtable(0x48);
     MEM32(g_var_vt + 0x04u) = F_VAR_ADDREF, MEM32(g_var_vt + 0x08u) = F_VAR_RELEASE;
     MEM32(g_var_vt + 0x11Cu) = F_VAR_SETSTR;
+    MEM32(g_var_vt + 0x54u) = F_VAR_SETUINT, MEM32(g_var_vt + 0x24u) = F_VAR_SETBOOL;
+    g_wm = galloc(0x200), MEM32(g_wm) = WM_VT;
+    g_menu = galloc(0x100), MEM32(g_menu) = MAIN_MENU_VT;
     g_res = galloc(16), MEM32(g_res) = vtable(0x30);
     MEM32(MEM32(g_res) + 0x08u) = F_RES_RELEASE, MEM32(MEM32(g_res) + 0xBCu) = F_RES_FLAG;
     g_flag = galloc(4), MEM8(g_flag) = 1;
@@ -443,6 +484,9 @@ static void test_autosave(sc3k_config_t *cfg) {
     CHECK(!strcmp(g_var_path, "C:\\SC3K\\Cities\\Berlin (auto).tmp.sc3"), "written to the temp name %s", g_var_path);
     CHECK(file_is("Berlin (auto 1).sc3", "v1") && file_is("Berlin (auto).tmp.sc3", NULL), "renamed into slot 1");
     CHECK(city_name_is("C:\\SC3K\\Cities\\Berlin.sc3"), "the city's own file name is back");
+    char photo_name[64];
+    sc3k_game_city_name(photo_name, sizeof photo_name);
+    CHECK(!strcmp(photo_name, "Berlin"), "thread 0 is told the city's name for photos (%s)", photo_name);
     CHECK(g_copies == 1 && g_frees == 1 && g_cmd_releases == 1 && g_var_refs == 0, "every object released");
     sc3k_autosave_status(status, sizeof status);
     CHECK(strstr(status, "Saved Berlin (auto 1).sc3") != NULL, "status: %s", status);
@@ -522,6 +566,125 @@ static void test_autosave(sc3k_config_t *cfg) {
     CHECK(g_execs == before + 1, "and saves one interval later");
 }
 
+static void show_menu(uint32_t depth, uint32_t top) {
+    MEM32(MAIN_MENU_PTR) = g_menu, MEM32(g_wm + 0x194u) = depth, MEM32(g_wm + 0x30u) = top;
+}
+
+static void test_open_city(sc3k_config_t *cfg) {
+    section("open a city: the Load command from an idle main menu; over a city only with the player's yes");
+    char longname[300];
+    memset(longname, 'a', sizeof longname - 1);
+    longname[sizeof longname - 1] = 0;
+    cfg->autosave_minutes = 0;
+    const int saves = g_execs, releases = g_cmd_releases;
+    set_city(0);
+    tick(1);
+    CHECK(!sc3k_game_city_open(), "thread 0 is told no city is open");
+    char no_name[64] = "?";
+    sc3k_game_city_name(no_name, sizeof no_name);
+    CHECK(!no_name[0], "and no city name");
+    CHECK(!sc3k_game_open_city(NULL, 0) && !sc3k_game_open_city("", 0) && !sc3k_game_open_city("a\\b.sc3", 0) &&
+              !sc3k_game_open_city("../b.sc3", 0) && !sc3k_game_open_city("C:b.sc3", 0) &&
+              !sc3k_game_open_city(longname, 0),
+          "only a bare file name that fits a guest path is taken");
+    tick(2);
+    CHECK(g_loads == 0, "a refused name queues nothing");
+
+    CHECK(sc3k_game_open_city("Dropped Town.sc3", 0), "a city is queued");
+    tick(3);
+    CHECK(g_loads == 0, "it waits while there is no main menu (boot, intro)");
+    show_menu(2u, g_menu + 0x80u);
+    tick(3);
+    CHECK(g_loads == 0, "and while a dialog is open over the menu");
+    show_menu(1u, g_menu);
+    MEM32(g_menu) = MAIN_MENU_VT + 4u;
+    tick(2);
+    CHECK(g_loads == 0, "an object that is not the main menu is not trusted");
+    MEM32(g_menu) = MAIN_MENU_VT;
+    g_now += 1000u;
+    sc3k_autosave_host_tick();
+    key_poll();
+    CHECK(g_loads == 0, "a key-state poll never runs the load");
+    guest_frame();
+    CHECK(g_loads == 1 && g_clsid == LOAD_CLSID && g_modal_at_load == 1u, "the pump runs the Load command");
+    CHECK(!strcmp(g_var_path, "C:\\SC3K\\Cities\\Dropped Town.sc3") && g_var_uint == 0x83172AD7u && g_var_bool == 0u,
+          "as a saved city, no file dialog, path %s", g_var_path);
+    CHECK(g_menu_ends == 1 && g_menu_end_this == g_menu && g_menu_end_code == 0x712BF5BDu,
+          "then closes the main menu with its own result");
+    CHECK(g_var_refs == 0 && g_cmd_releases == releases + 1, "every object released");
+    CHECK(sc3k_game_city_open(), "thread 0 is told a city is open");
+    tick(5);
+    CHECK(g_loads == 1 && g_menu_ends == 1, "one request loads once and closes the menu once");
+
+    set_city(0);
+    show_menu(1u, g_menu);
+    g_tip = 1;
+    sc3k_game_open_city("Tipped.sc3", 0);
+    tick(4);
+    CHECK(g_loads == 2 && g_menu_ends == 1, "a startup tip over the new city keeps the menu's loop alive");
+    show_menu(1u, g_menu);
+    tick(1);
+    CHECK(g_menu_ends == 2 && g_menu_end_this == g_menu, "the menu is closed once the tip is dismissed");
+    tick(3);
+    CHECK(g_menu_ends == 2, "and only once");
+    g_tip = 0;
+
+    set_city(0);
+    show_menu(1u, g_menu);
+    g_exec_ok = 0;
+    CHECK(sc3k_game_open_city("Broken.sc3", 0), "a second city is queued");
+    tick(1);
+    CHECK(g_loads == 3 && g_menu_ends == 2 && !sc3k_game_city_open(), "a failed load leaves the main menu up");
+    tick(3);
+    CHECK(g_loads == 3 && g_menu_ends == 2, "and is not retried");
+    g_exec_ok = 1;
+
+    set_city(1);
+    show_menu(0u, 0u);
+    MEM32(MAIN_MENU_PTR) = 0u;
+    sc3k_game_open_city("Other.sc3", 0);
+    tick(2);
+    set_city(0);
+    show_menu(1u, g_menu);
+    tick(2);
+    CHECK(g_loads == 3, "an open city is never replaced without the player's yes, and the request is dropped");
+
+    set_city(1);
+    show_menu(0u, 0u);
+    MEM32(MAIN_MENU_PTR) = 0u;
+    sc3k_game_open_city("Other.sc3", 1);
+    MEM32(g_city + 0x144u) = 1;
+    tick(2);
+    CHECK(g_loads == 3, "with the player's yes it still waits for a dialog to close (city lock)");
+    MEM32(g_city + 0x144u) = 0, MEM32(g_wm + 0x194u) = 1;
+    tick(2);
+    CHECK(g_loads == 3, "for a modal window");
+    MEM32(g_wm + 0x194u) = 0;
+    hle_input_mouse(0x0201u, 10, 10);
+    tick(2);
+    hle_input_mouse(0x0202u, 10, 10);
+    g_focus = 1;
+    tick(2);
+    g_focus = 0;
+    CHECK(g_loads == 3, "for a held mouse button and a focused text field");
+    MEM32(g_wm) = WM_VT + 4u;
+    tick(2);
+    CHECK(g_loads == 3, "and never trusts an object that is not the window manager");
+    MEM32(g_wm) = WM_VT;
+    tick(1);
+    CHECK(g_loads == 4 && !strcmp(g_var_path, "C:\\SC3K\\Cities\\Other.sc3") && g_menu_ends == 2,
+          "then loads over the idle city, with no menu to close");
+
+    sc3k_game_open_city("Late.sc3", 1);
+    MEM32(g_city + 0x144u) = 1;
+    tick(61);
+    MEM32(g_city + 0x144u) = 0;
+    tick(2);
+    CHECK(g_loads == 4, "a yes that could not be honoured within a minute is dropped");
+    CHECK(g_execs == saves, "no save ran");
+    cfg->autosave_minutes = 1;
+}
+
 int main(void) {
     sc3k_config_t *cfg = sc3k_config_global();
     cfg->modern_camera = 1;
@@ -546,6 +709,7 @@ int main(void) {
     build_game();
     test_keys(cfg);
     test_autosave(cfg);
+    test_open_city(cfg);
     snprintf(o, sizeof o, "rm -rf '%s'", g_root);
     if (system(o) != 0) fprintf(stderr, "could not remove %s\n", g_root);
     printf("selftest_autosave: %d passed, %d failed\n", g_pass, g_fail);

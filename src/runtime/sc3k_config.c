@@ -258,6 +258,7 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->autosave_minutes = 10;
     cfg->autosave_slots = 3;
     cfg->first_run_hint_shown = 0;
+    cfg->photo_enabled = 1;
 }
 
 void sc3k_config_apply_preset(sc3k_config_t *cfg, sc3k_preset_t preset) {
@@ -322,7 +323,26 @@ sc3k_config_t *sc3k_config_global(void) {
     return &g_cfg;
 }
 
-enum { SEC_NONE, SEC_GRAPHICS, SEC_CAMERA, SEC_MODS, SEC_AUDIO, SEC_RUNTIME, SEC_DIAGNOSTICS, SEC_GAME, SEC_UI };
+enum {
+    SEC_NONE,
+    SEC_GRAPHICS,
+    SEC_CAMERA,
+    SEC_MODS,
+    SEC_AUDIO,
+    SEC_RUNTIME,
+    SEC_DIAGNOSTICS,
+    SEC_GAME,
+    SEC_UI,
+    SEC_UPDATES,
+    SEC_PHOTO
+};
+
+/* The settings file is hand-editable, so a skipped version is held to digits and dots before it is kept. */
+static int is_version(const char *s, size_t cap) {
+    const size_t n = strlen(s);
+    if (n == 0 || n >= cap || s[0] == '.' || s[n - 1] == '.' || strstr(s, "..")) return 0;
+    return strspn(s, "0123456789.") == n;
+}
 
 static void set_hud_scale(sc3k_config_t *cfg, const char *v) {
     float f;
@@ -471,6 +491,28 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
             i = parse_bool(v);
             if (i >= 0) cfg->first_run_hint_shown = i;
         }
+    } else if (sec == SEC_UPDATES) {
+        if (!strcasecmp(key, "check")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->update_check = i;
+        } else if (!strcasecmp(key, "last_check")) {
+            char *end;
+            errno = 0;
+            long long t = strtoll(v, &end, 10);
+            if (!errno && end != v && !*end && t >= 0) cfg->update_last_check = t;
+        } else if (!strcasecmp(key, "skipped_version")) {
+            if (!*v)
+                cfg->update_skipped[0] = 0;
+            else if (is_version(v, sizeof cfg->update_skipped))
+                snprintf(cfg->update_skipped, sizeof cfg->update_skipped, "%s", v);
+        }
+    } else if (sec == SEC_PHOTO) {
+        if (!strcasecmp(key, "enabled")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->photo_enabled = i;
+        } else if (!strcasecmp(key, "dir")) {
+            if (strlen(v) < sizeof cfg->photo_dir) snprintf(cfg->photo_dir, sizeof cfg->photo_dir, "%s", v);
+        }
     } else if (sec == SEC_DIAGNOSTICS) {
         if (!strcasecmp(key, "dump_frames")) {
             snprintf(cfg->dump_frames, sizeof cfg->dump_frames, "%s", v);
@@ -498,6 +540,8 @@ static int section_of(const char *s) {
     if (!strcasecmp(s, "runtime")) return SEC_RUNTIME;
     if (!strcasecmp(s, "diagnostics")) return SEC_DIAGNOSTICS;
     if (!strcasecmp(s, "ui")) return SEC_UI;
+    if (!strcasecmp(s, "updates")) return SEC_UPDATES;
+    if (!strcasecmp(s, "photo")) return SEC_PHOTO;
     return SEC_NONE;
 }
 
@@ -625,6 +669,10 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 cfg->autosave_minutes, cfg->autosave_slots) < 0)
         bad = 1;
     if (fprintf(f, "\n[ui]\nfirst_run_hint_shown = %d\n", cfg->first_run_hint_shown ? 1 : 0) < 0) bad = 1;
+    if (fprintf(f, "\n[updates]\ncheck = %d\nlast_check = %lld\nskipped_version = %s\n", cfg->update_check ? 1 : 0,
+                (long long)cfg->update_last_check, cfg->update_skipped) < 0)
+        bad = 1;
+    if (fprintf(f, "\n[photo]\nenabled = %d\ndir = %s\n", cfg->photo_enabled ? 1 : 0, cfg->photo_dir) < 0) bad = 1;
     if (fflush(f) != 0) bad = 1;
     if (fsync(fileno(f)) != 0) bad = 1;
     if (fclose(f) != 0) bad = 1;
@@ -690,6 +738,7 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         {"SC3K_SPEED_KEYS", SEC_GAME, "speed_keys"},
         {"SC3K_AUTOSAVE_MINUTES", SEC_GAME, "autosave_minutes"},
         {"SC3K_AUTOSAVE_SLOTS", SEC_GAME, "autosave_slots"},
+        {"SC3K_UPDATE_CHECK", SEC_UPDATES, "check"},
         {"SC3K_SCALE_MODE", SEC_GRAPHICS, "scale_mode"},
         {"SC3K_RETINA_SCALE", SEC_GRAPHICS, "retina_scale"},
         {"SC3K_FPS_CAP", SEC_GRAPHICS, "fps_cap"},
@@ -702,6 +751,8 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         {"SC3K_HEADLESS", SEC_RUNTIME, "headless"},
         {"SC3K_PERF", SEC_RUNTIME, "perf_hud"},
         {"SC3K_PERMISSIVE", SEC_RUNTIME, "permissive"},
+        {"SC3K_PHOTO", SEC_PHOTO, "enabled"},
+        {"SC3K_PHOTO_DIR", SEC_PHOTO, "dir"},
         {"SC3K_DUMP_FRAMES", SEC_DIAGNOSTICS, "dump_frames"},
         {"SC3K_DUMP_DIR", SEC_DIAGNOSTICS, "dump_dir"},
     };

@@ -53,6 +53,8 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
   - `SC3K_RETINA_SCALE=1|2|auto`, `SC3K_HUD_SCALE=auto|1.0..3.0`
   - `SC3K_POTATO=1` / `SC3K_PRESET=potato|balanced|quality`
 - **Game keys & Autosave:** `SC3K_SPEED_KEYS=0|1` (`P` pause, `1`-`4` speed via the game's own messages), `SC3K_AUTOSAVE_MINUTES=0..1440` (default `10`, `0` off), `SC3K_AUTOSAVE_SLOTS=1..9` (default `3`); `sc3k_autosave.c` runs the game's Save command only from the pump hook on the game thread.
+- **Update check (opt-in):** `SC3K_UPDATE_CHECK=0|1` (default `0`; `1` = one automatic check of the GitHub releases feed per day; never in headless or frame-dump runs; test hooks `SC3K_UPDATE_FEED=<absolute local file>` and `SC3K_UPDATE_VERSION=<digits.dots>`, which can only lower the running version)
+- **Photo mode:** `SC3K_PHOTO=0|1` (default `1`; `Cmd+T` / File → Take Photo saves the presented frame as a PNG, off hands the key back to the game), `SC3K_PHOTO_DIR=<dir>` (default `~/Pictures/Te Tāone 3000`, falling back to `<user dir>/Photos`; use it in live tests so pictures never land in the real Pictures folder)
 - **Diagnostics:** `SC3K_DUMP_FRAMES=<list>`, `SC3K_DUMP_DIR=<dir>`, `SC3K_PERF=1`, `SC3K_GLYPH_TRACE=1|<lines>` (glyph records drawn and the blits that copy them)
 
 ## macOS `arm64`, `win32hle` & Multi-DLL Pitfalls

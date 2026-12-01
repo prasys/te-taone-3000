@@ -8,12 +8,19 @@
 
 #include "sc3k_config.h"
 #include "sc3k_autosave.h"
+#include "sc3k_content.h"
+#include "sc3k_photo.h"
 #include "sc3k_runtime.h"
 
 namespace {
 
 constexpr NSInteger kSettingsTag = 0x5C3001;
 constexpr NSInteger kFullscreenTag = 0x5C3002;
+constexpr NSInteger kAddContentTag = 0x5C3003;
+constexpr NSInteger kAboutTag = 0x5C3004;
+constexpr NSInteger kTakePhotoTag = 0x5C3010;
+constexpr NSInteger kUpdateTag = 0x5C3005;
+constexpr CGFloat kAboutWidth = 380;
 constexpr NSInteger kScaleTagBase = 0x5C3100;
 constexpr NSInteger kPresetTagBase = 0x5C3200;
 
@@ -64,11 +71,83 @@ NSString *ns(const char *s) {
 
 } // namespace
 
+/* The Settings panel is an AppKit window, so SDL's drop events never cover it; this is its drop target. */
+@interface SC3KDropWell : NSView
+@property(nonatomic, copy) void (^onFiles)(NSArray<NSURL *> *);
+@end
+
+@implementation SC3KDropWell {
+    BOOL _hot;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+        NSTextField *hint = [NSTextField labelWithString:@"Drop cities, terrains, scenarios, buildings,\n"
+                                                         @"folders or .zip downloads here"];
+        hint.alignment = NSTextAlignmentCenter;
+        hint.textColor = NSColor.secondaryLabelColor;
+        hint.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:hint];
+        [NSLayoutConstraint activateConstraints:@[
+            [hint.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+            [hint.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [self.heightAnchor constraintEqualToConstant:120],
+            [self.widthAnchor constraintGreaterThanOrEqualToConstant:440],
+        ]];
+    }
+    return self;
+}
+
+- (void)setHot:(BOOL)hot {
+    _hot = hot;
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 2, 2) xRadius:10 yRadius:10];
+    if (_hot) {
+        [[NSColor.controlAccentColor colorWithAlphaComponent:0.12] setFill];
+        [edge fill];
+    }
+    const CGFloat dash[] = {6, 4};
+    [edge setLineDash:dash count:2 phase:0];
+    edge.lineWidth = 2;
+    [(_hot ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor) setStroke];
+    [edge stroke];
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    [self setHot:YES];
+    return NSDragOperationCopy;
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    [self setHot:NO];
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    [self setHot:NO];
+    NSArray<NSURL *> *urls =
+        [sender.draggingPasteboard readObjectsForClasses:@[ NSURL.class ]
+                                                 options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    if (urls.count == 0 || !self.onFiles) return NO;
+    self.onFiles(urls);
+    return YES;
+}
+
+@end
+
+static NSImage *bundle_app_icon(NSString *__strong *source);
+
 @interface SC3KUI : NSObject <NSWindowDelegate, NSMenuItemValidation>
 @end
 
 @implementation SC3KUI {
-    NSPanel *_panel;
+    NSPanel *_panel, *_about;
     NSPopUpButton *_preset, *_scale, *_retina, *_fps, *_mapSize, *_resolution;
     NSTextField *_customWidth, *_customHeight, *_resolutionNote;
     NSSlider *_sharpness, *_volume, *_scrollSpeed, *_dragDivisor, *_deadzone, *_overscroll, *_clock, *_sprBudget,
@@ -79,8 +158,10 @@ NSString *ns(const char *s) {
         *_arrowsKeep, *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth, *_noPause,
         *_simSandbox, *_simGentle;
     NSPopUpButton *_autosaveMinutes, *_autosaveSlots;
-    NSButton *_speedKeys;
+    NSButton *_speedKeys, *_updateCheck;
     NSTextField *_autosaveStatus;
+    NSButton *_photoMode;
+    NSTextField *_photoFolder;
 }
 
 - (NSPopUpButton *)popup:(const Choice *)choices count:(size_t)n action:(SEL)action {
@@ -140,6 +221,9 @@ static NSTextField *note(const char *s) {
     NSTextField *t = [NSTextField wrappingLabelWithString:ns(s)];
     t.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
     t.textColor = NSColor.secondaryLabelColor;
+    /* A note wraps to the width the controls need; it must never widen the panel. */
+    [t setContentCompressionResistancePriority:NSLayoutPriorityDragThatCannotResizeWindow
+                                forOrientation:NSLayoutConstraintOrientationHorizontal];
     return t;
 }
 
@@ -148,6 +232,34 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     t.label = title;
     t.view = view;
     return t;
+}
+
+/* NSTabView squeezes its strip and clips its pages rather than grow, so the panel is sized from both. */
+static NSSize tabs_fitting_size(NSTabView *tabs) {
+    static const CGFloat kProbe = 2000, kTabPad = 18, kStripInset = 16;
+    tabs.frame = NSMakeRect(0, 0, kProbe, kProbe);
+    NSSize chrome = NSMakeSize(kProbe - NSWidth(tabs.contentRect), kProbe - NSHeight(tabs.contentRect));
+    CGFloat strip = 2 * kStripInset, page = 0, tallest = 0;
+    for (NSTabViewItem *item in tabs.tabViewItems)
+        strip += ceil([item sizeOfLabel:NO].width) + kTabPad;
+    NSMutableArray<NSLayoutConstraint *> *widths = [NSMutableArray array];
+    for (NSTabViewItem *item in tabs.tabViewItems) {
+        NSLayoutConstraint *w = [item.view.widthAnchor constraintEqualToConstant:0];
+        w.priority = NSLayoutPriorityDragThatCanResizeWindow;
+        w.active = YES;
+        [widths addObject:w];
+        page = std::max(page, item.view.fittingSize.width);
+    }
+    page = std::max(page, strip - chrome.width);
+    for (NSLayoutConstraint *w in widths) {
+        NSView *view = (NSView *)w.firstItem;
+        w.constant = page;
+        view.frame = NSMakeRect(0, 0, page, kProbe);
+        [view layoutSubtreeIfNeeded];
+        tallest = std::max(tallest, view.fittingSize.height);
+        w.active = NO;
+    }
+    return NSMakeSize(page + chrome.width, tallest + chrome.height);
 }
 
 - (void)buildPanel {
@@ -208,9 +320,12 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     _simGentle = [self check:"Gentle demand abandonment"];
     _tickerSmooth = [self check:"Smooth ticker"];
     _speedKeys = [self check:"P pauses; 1–4 set speed (Turtle, Llama, Cheetah, African Swallow)"];
+    _updateCheck = [self check:"Check for updates automatically"];
     _autosaveMinutes = [self popup:kAutosaveChoices count:std::size(kAutosaveChoices) action:@selector(changed:)];
     _autosaveSlots = [self popup:kAutosaveSlotChoices count:std::size(kAutosaveSlotChoices) action:@selector(changed:)];
     _autosaveStatus = note("No autosave yet.");
+    _photoMode = [self check:"Photo mode: ⌘T saves a picture of the game"];
+    _photoFolder = note("");
 
     NSView *display = [self grid:@[
         @[ label("Preset:"), _preset ],
@@ -271,10 +386,61 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
                  "overwritten. Waits while a dialog is open, a mouse button is held or you are typing.")
         ],
         @[ label("Last autosave:"), _autosaveStatus ],
+        @[ NSGridCell.emptyContentView, _updateCheck ],
+        @[
+            NSGridCell.emptyContentView,
+            note("Off unless you turn it on. When on, the game asks GitHub once a day which release is newest. "
+                 "The request carries no information about you, your Mac or your cities; like any web request "
+                 "it shows GitHub your IP address. App menu → Check for Updates… checks once, now.")
+        ],
     ]];
     NSView *audio = [self grid:@[
         @[ NSGridCell.emptyContentView, _audio ],
         @[ label("Volume:"), [self row:_volume label:_volumeLbl] ],
+    ]];
+
+    NSView *photo = [self grid:@[
+        @[ NSGridCell.emptyContentView, _photoMode ],
+        @[
+            NSGridCell.emptyContentView,
+            note("The picture is the game as the window shows it, scaling and sharp text included, without the "
+                 "black bars around it. It is saved as a PNG named after the city and the time; an existing photo "
+                 "is never replaced. Switched off, ⌘T goes to the game.")
+        ],
+        @[ label("Saved in:"), _photoFolder ],
+        @[
+            NSGridCell.emptyContentView, [NSButton buttonWithTitle:@"Show Photos in Finder"
+                                                            target:self
+                                                            action:@selector(showPhotos:)]
+        ],
+    ]];
+
+    SC3KDropWell *well = [SC3KDropWell new];
+    __weak SC3KUI *weakSelf = self;
+    well.onFiles = ^(NSArray<NSURL *> *urls) {
+      [weakSelf installURLs:urls];
+    };
+    NSStackView *contentButtons = [NSStackView stackViewWithViews:@[
+        [NSButton buttonWithTitle:@"Add Content…" target:self action:@selector(addContent:)],
+        [NSButton buttonWithTitle:@"Show Cities in Finder" target:self action:@selector(showCities:)],
+    ]];
+    NSStackView *contentStack = [NSStackView stackViewWithViews:@[
+        well, contentButtons,
+        note("Files are copied, so your downloads stay where they are, and a city that is already installed is "
+             "never overwritten. You can also drop files on the game window or double-click a city in Finder. "
+             "New cities appear in Load City the next time you open it.")
+    ]];
+    contentStack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    contentStack.alignment = NSLayoutAttributeLeading;
+    contentStack.spacing = 12;
+    contentStack.translatesAutoresizingMaskIntoConstraints = NO;
+    NSView *content = [NSView new];
+    [content addSubview:contentStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [contentStack.topAnchor constraintEqualToAnchor:content.topAnchor constant:16],
+        [contentStack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
+        [contentStack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
+        [contentStack.bottomAnchor constraintLessThanOrEqualToAnchor:content.bottomAnchor constant:-16],
     ]];
 
     NSTabView *tabs = [NSTabView new];
@@ -285,6 +451,8 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
     [tabs addTabViewItem:tab(@"Performance", performance)];
     [tabs addTabViewItem:tab(@"Game", game)];
     [tabs addTabViewItem:tab(@"Audio", audio)];
+    [tabs addTabViewItem:tab(@"Content", content)];
+    [tabs addTabViewItem:tab(@"Photo", photo)];
     tabs.translatesAutoresizingMaskIntoConstraints = NO;
 
     NSButton *defaults = [NSButton buttonWithTitle:@"Restore Defaults" target:self action:@selector(restoreDefaults:)];
@@ -315,6 +483,8 @@ static NSTabViewItem *tab(NSString *title, NSView *view) {
         [buttons.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-20],
         [buttons.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-16],
     ]];
+    NSSize fit = tabs_fitting_size(tabs);
+    [_panel setContentSize:NSMakeSize(fit.width + 24, fit.height + buttons.fittingSize.height + 40)];
     [_panel center];
     __weak SC3KUI *weak = self;
     [NSTimer scheduledTimerWithTimeInterval:2.0
@@ -406,6 +576,11 @@ static int is_on(NSButton *b) {
     set_check(_simSandbox, c->sim_sandbox);
     set_check(_simGentle, c->sim_gentle);
     set_check(_speedKeys, c->speed_keys);
+    set_check(_photoMode, c->photo_enabled);
+    char photoDir[1024];
+    sc3k_macos_photo_dir(photoDir, sizeof photoDir);
+    _photoFolder.stringValue = ns(photoDir).stringByAbbreviatingWithTildeInPath;
+    set_check(_updateCheck, c->update_check);
     select_tag(_autosaveMinutes, c->autosave_minutes);
     select_tag(_autosaveSlots, c->autosave_slots);
     [self refreshAutosaveStatus];
@@ -464,6 +639,8 @@ static int is_on(NSButton *b) {
     c->sim_gentle = is_on(_simGentle);
     c->sim_gentle_share = (int)std::lround(_gentleShare.doubleValue);
     c->speed_keys = is_on(_speedKeys);
+    c->photo_enabled = is_on(_photoMode);
+    c->update_check = is_on(_updateCheck);
     c->autosave_minutes = (int)_autosaveMinutes.selectedTag;
     c->autosave_slots = (int)_autosaveSlots.selectedTag;
 }
@@ -518,6 +695,8 @@ static int is_on(NSButton *b) {
     c->permissive = keep.permissive;
     memcpy(c->dump_frames, keep.dump_frames, sizeof c->dump_frames);
     memcpy(c->dump_dir, keep.dump_dir, sizeof c->dump_dir);
+    c->update_last_check = keep.update_last_check;
+    memcpy(c->update_skipped, keep.update_skipped, sizeof c->update_skipped);
     [self commit];
 }
 
@@ -534,9 +713,57 @@ static int is_on(NSButton *b) {
     [_panel makeKeyAndOrderFront:nil];
 }
 
+- (void)checkForUpdates:(id)sender {
+    (void)sender;
+    sc3k_macos_update_check_now();
+}
+
 - (void)toggleFullscreen:(id)sender {
     (void)sender;
     sc3k_host_toggle_fullscreen();
+}
+
+- (void)installURLs:(NSArray<NSURL *> *)urls {
+    sc3k_content_result_t result = {};
+    for (NSURL *url in urls)
+        if (url.isFileURL)
+            sc3k_content_install(url.fileSystemRepresentation, sc3k_user_dir(), sc3k_game_dir(), &result);
+    sc3k_macos_ui_content_report(&result);
+}
+
+- (void)addContent:(id)sender {
+    (void)sender;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.message = @"Choose cities, terrains, scenarios, buildings, folders or .zip downloads to install.";
+    panel.prompt = @"Install";
+    panel.allowsMultipleSelection = YES;
+    panel.canChooseDirectories = YES;
+    if ([panel runModal] == NSModalResponseOK) [self installURLs:panel.URLs];
+}
+
+- (void)showCities:(id)sender {
+    (void)sender;
+    char dir[1024];
+    if (!sc3k_content_dir(sc3k_user_dir(), SC3K_CONTENT_CITY, dir, sizeof dir)) return;
+    NSURL *url = [NSURL fileURLWithPath:ns(dir) isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:url withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSWorkspace.sharedWorkspace openURL:url];
+}
+
+/* A click takes a photo outright. The key equivalent goes through the host's one-photo-per-press guard, because
+ * SDL reports the same ⌘T to the game window too; over Settings or About this item is the only one to see it. */
+- (void)takePhoto:(id)sender {
+    (void)sender;
+    NSEvent *ev = NSApp.currentEvent;
+    if (ev.type != NSEventTypeKeyDown)
+        sc3k_host_take_photo();
+    else if (!ev.isARepeat)
+        sc3k_host_photo_key();
+}
+
+- (void)showPhotos:(id)sender {
+    (void)sender;
+    sc3k_macos_photo_show_in_finder();
 }
 
 - (void)scaleChosen:(NSMenuItem *)sender {
@@ -560,7 +787,76 @@ static int is_on(NSButton *b) {
     else if (t >= kPresetTagBase && t < kPresetTagBase + 16)
         on = t - kPresetTagBase == sc3k_config_detect_preset(c);
     item.state = on ? NSControlStateValueOn : NSControlStateValueOff;
-    return YES;
+    /* A disabled item's key equivalent is not consumed, so with photo mode off ⌘T falls through to the game. */
+    return t != kTakePhotoTag || c->photo_enabled != 0;
+}
+
+static NSTextField *centred(NSString *text, NSFont *font, NSColor *colour) {
+    NSTextField *t = [NSTextField wrappingLabelWithString:text];
+    t.font = font;
+    t.textColor = colour;
+    t.alignment = NSTextAlignmentCenter;
+    /* A wrapping label in a centred stack otherwise takes the full width and ignores the stack's insets. */
+    [t.widthAnchor constraintLessThanOrEqualToConstant:kAboutWidth - 48].active = YES;
+    return t;
+}
+
+/* The packaged app carries the commit in the long string; a bare executable has no Info.plist at all. */
+static NSString *app_version() {
+    NSDictionary<NSString *, id> *info = NSBundle.mainBundle.infoDictionary;
+    for (NSString *key in @[ @"CFBundleLongVersionString", @"CFBundleShortVersionString" ]) {
+        id value = info[key];
+        if ([value isKindOfClass:[NSString class]] && [value length] > 0) return value;
+    }
+    return @SC3K_APP_VERSION;
+}
+
+- (void)buildAbout {
+    NSFont *small = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    NSFont *body = [NSFont systemFontOfSize:NSFont.systemFontSize];
+    NSString *path = nil;
+    NSImageView *icon = [NSImageView imageViewWithImage:bundle_app_icon(&path) ?: NSApp.applicationIconImage];
+    icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [icon.widthAnchor constraintEqualToConstant:96].active = YES;
+    [icon.heightAnchor constraintEqualToConstant:96].active = YES;
+    NSStackView *stack = [NSStackView stackViewWithViews:@[
+        icon,
+        centred(@"Te Tāone 3000", [NSFont boldSystemFontOfSize:18], NSColor.labelColor),
+        centred([@"Version " stringByAppendingString:app_version()], small, NSColor.secondaryLabelColor),
+        centred(@"Made with ❤️ in Aotearoa New Zealand", body, NSColor.labelColor),
+        centred(@"An unofficial fan project, not affiliated with or endorsed by Electronic Arts, Maxis or GOG. "
+                @"SimCity is a trademark of its owners.",
+                small, NSColor.secondaryLabelColor),
+        centred(@"Many thanks to nanofives for sc3kre (MIT), whose reverse-engineering work and mods gave this "
+                @"port its head start.",
+                small, NSColor.secondaryLabelColor),
+        centred(@"Licensed under GPL-3.0-or-later.", small, NSColor.secondaryLabelColor),
+    ]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeCenterX;
+    stack.spacing = 10;
+    stack.edgeInsets = NSEdgeInsetsMake(20, 24, 24, 24);
+    [stack.widthAnchor constraintEqualToConstant:kAboutWidth].active = YES;
+
+    _about = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, kAboutWidth, 320)
+                                        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                          backing:NSBackingStoreBuffered
+                                            defer:YES];
+    _about.title = @"About Te Tāone 3000";
+    _about.releasedWhenClosed = NO;
+    _about.hidesOnDeactivate = NO;
+    _about.collectionBehavior =
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorMoveToActiveSpace;
+    _about.contentView = stack;
+    [_about setContentSize:stack.fittingSize];
+    [_about center];
+}
+
+- (void)openAbout:(id)sender {
+    (void)sender;
+    if (!_about) [self buildAbout];
+    [_about makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
 }
 
 - (NSMenuItem *)item:(NSString *)title action:(SEL)action key:(NSString *)key tag:(NSInteger)tag {
@@ -589,11 +885,38 @@ static NSMenu *top_menu(NSMenu *bar, NSString *title, NSInteger index) {
         NSApp.mainMenu = bar;
     }
     NSMenu *app = [bar itemAtIndex:0].submenu;
+    if (app && ![app itemWithTag:kAboutTag]) {
+        /* SDL's default item opens the stock panel, which stays behind a fullscreen game. */
+        for (NSMenuItem *it in [app.itemArray copy])
+            if (it.action == @selector(orderFrontStandardAboutPanel:)) [app removeItem:it];
+        [app insertItem:[self item:@"About Te Tāone 3000" action:@selector(openAbout:) key:@"" tag:kAboutTag]
+                atIndex:0];
+    }
     if (app && ![app itemWithTag:kSettingsTag]) {
+        /* SDL's default Settings item does nothing and would sit beside ours. */
+        for (NSMenuItem *it in [app.itemArray copy]) {
+            if (![it.keyEquivalent isEqualToString:@","]) continue;
+            NSInteger stock = [app indexOfItem:it];
+            [app removeItemAtIndex:stock];
+            if (stock < app.numberOfItems && [app itemAtIndex:stock].separatorItem) [app removeItemAtIndex:stock];
+        }
         NSInteger at = std::min<NSInteger>(1, app.numberOfItems);
         [app insertItem:[NSMenuItem separatorItem] atIndex:at];
         [app insertItem:[self item:@"Settings…" action:@selector(openSettings:) key:@"," tag:kSettingsTag]
                 atIndex:at + 1];
+        [app insertItem:[self item:@"Check for Updates…" action:@selector(checkForUpdates:) key:@"" tag:kUpdateTag]
+                atIndex:at];
+    }
+
+    NSMenu *file = top_menu(bar, @"File", 1);
+    if (![file itemWithTag:kAddContentTag]) {
+        [file addItem:[self item:@"Add Content…" action:@selector(addContent:) key:@"" tag:kAddContentTag]];
+        [file addItem:[self item:@"Show Cities in Finder" action:@selector(showCities:) key:@"" tag:0]];
+    }
+    if (![file itemWithTag:kTakePhotoTag]) {
+        [file addItem:[NSMenuItem separatorItem]];
+        [file addItem:[self item:@"Take Photo" action:@selector(takePhoto:) key:@"t" tag:kTakePhotoTag]];
+        [file addItem:[self item:@"Show Photos in Finder" action:@selector(showPhotos:) key:@"" tag:0]];
     }
 
     NSInteger window_at = [bar indexOfItemWithTitle:@"Window"];
@@ -685,7 +1008,7 @@ void sc3k_macos_ui_show_first_run_hint(void) {
           fprintf(stderr, "[ui] first-run hint shown\n");
           NSAlert *alert = [[NSAlert alloc] init];
           alert.alertStyle = NSAlertStyleInformational;
-          alert.messageText = @"Quick keys: ⌘ Return for fullscreen · ⌘ , for Settings";
+          alert.messageText = @"Quick keys: ⌘ Return for fullscreen · ⌘ , for Settings · ⌘ T for a photo";
           [alert addButtonWithTitle:@"Got it"];
           void (^done)(NSModalResponse) = ^(NSModalResponse response) {
             (void)response;
@@ -705,6 +1028,56 @@ void sc3k_macos_ui_show_first_run_hint(void) {
           }
       }
     });
+}
+
+/* Main thread only: SDL drop events and the Settings panel both arrive there. */
+void sc3k_macos_ui_content_report(const sc3k_content_result_t *result) {
+    char text[512];
+    sc3k_content_summary(result, text, sizeof text);
+    fprintf(stderr, "[content] %s\n", text[0] ? text : "nothing to install");
+    if (!text[0] || !ui_available()) return;
+    @autoreleasepool {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleInformational;
+        alert.messageText = @"Add Content";
+        alert.informativeText = ns(text);
+        [alert addButtonWithTitle:@"OK"];
+        [alert addButtonWithTitle:@"Show Cities in Finder"];
+        void (^done)(NSModalResponse) = ^(NSModalResponse response) {
+          if (response == NSAlertSecondButtonReturn) [g_ui showCities:nil];
+        };
+        NSWindow *host = NSApp.keyWindow;
+        if (host != nil && host.isVisible && host.attachedSheet == nil) {
+            [alert beginSheetModalForWindow:host completionHandler:done];
+        } else {
+            done([alert runModal]);
+        }
+    }
+}
+
+/* The game's Load command replaces the open city without asking, so the question is put here. */
+void sc3k_macos_ui_ask_open_city(const char *file_name) {
+    fprintf(stderr, "[content] %s installed; a city is open, asking before opening it\n", file_name);
+    if (!ui_available()) return;
+    @autoreleasepool {
+        NSString *name = ns(file_name);
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleWarning;
+        alert.messageText = [NSString stringWithFormat:@"Open “%@” now?", name.stringByDeletingPathExtension];
+        alert.informativeText = @"It has been added to your cities. Opening it closes the city you are playing, and "
+                                @"anything you have not saved is lost. You can also open it later from Load City.";
+        [alert addButtonWithTitle:@"Not Now"];
+        [alert addButtonWithTitle:@"Open City"];
+        void (^done)(NSModalResponse) = ^(NSModalResponse response) {
+          if (response == NSAlertSecondButtonReturn) sc3k_game_open_city(name.fileSystemRepresentation, 1);
+        };
+        NSWindow *host = NSApp.keyWindow;
+        if (host != nil && host.isVisible && host.attachedSheet == nil) {
+            [alert beginSheetModalForWindow:host completionHandler:done];
+        } else {
+            done([alert runModal]);
+        }
+    }
 }
 
 void sc3k_macos_ui_set_app_icon(void) {

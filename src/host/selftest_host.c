@@ -14,7 +14,9 @@
 #include <SDL3/SDL.h>
 
 #include "sc3k_config.h"
+#include "sc3k_content.h"
 #include "sc3k_metal.h"
+#include "sc3k_photo.h"
 #include "sc3k_runtime.h"
 #include "win32hle.h"
 
@@ -55,11 +57,43 @@ static int g_pass, g_fail;
 
 volatile int hle_suspend_pending;
 void hle_thread_checkpoint(void) {}
+static int g_keys_to_guest, g_photos;
 void sc3k_input_handle_sdl_event(const void *ev) {
-    (void)ev;
+    const SDL_Event *e = ev;
+    g_keys_to_guest += e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP;
+}
+uint8_t *sc3k_metal_capture_rgba8(sc3k_metal_presenter_t *p, int *w, int *h) {
+    (void)p, (void)w, (void)h;
+    return NULL;
+}
+void sc3k_macos_photo_save(uint8_t *rgba, int w, int h) {
+    (void)rgba, (void)w, (void)h;
+    g_photos++;
 }
 void sc3k_metal_set_drawable_size(sc3k_metal_presenter_t *p, int w, int h) {
     (void)p, (void)w, (void)h;
+}
+static sc3k_content_result_t g_reported;
+static int g_reports;
+void sc3k_macos_ui_content_report(const sc3k_content_result_t *result) {
+    g_reported = *result;
+    g_reports++;
+}
+static int g_city_is_open, g_opens, g_open_replace, g_asks, g_open_refused;
+static char g_open_name[256], g_ask_name[256];
+int sc3k_game_city_open(void) {
+    return g_city_is_open;
+}
+int sc3k_game_open_city(const char *file_name, int replace) {
+    if (g_open_refused) return 0;
+    snprintf(g_open_name, sizeof g_open_name, "%s", file_name);
+    g_open_replace = replace;
+    g_opens++;
+    return 1;
+}
+void sc3k_macos_ui_ask_open_city(const char *file_name) {
+    snprintf(g_ask_name, sizeof g_ask_name, "%s", file_name);
+    g_asks++;
 }
 static int g_resizes, g_viewport_queries;
 void sc3k_ddraw_bridge_notify_resize(void) {
@@ -562,6 +596,122 @@ static void test_fullscreen_and_hotkeys(void) {
           "plain Return / Alt+, / Ctrl+Return reach the guest");
 }
 
+static void push_key(Uint32 type, SDL_Scancode sc, SDL_Keymod mod) {
+    SDL_Event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = type;
+    ev.key.scancode = sc;
+    ev.key.mod = mod;
+    SDL_PushEvent(&ev);
+}
+
+/* Cmd+T belongs to the host only while photo mode is on; switched off, the game gets the key as it always did. */
+static void test_photo_hotkey(void) {
+    sc3k_config_t *cfg = sc3k_config_global();
+    cfg->photo_enabled = 1;
+    CHECK(sc3k_host_hotkey(SDL_SCANCODE_T, SDL_KMOD_LGUI) == 3 && sc3k_host_hotkey(SDL_SCANCODE_T, SDL_KMOD_RGUI) == 3,
+          "Cmd+T is the photo key");
+    CHECK(sc3k_host_hotkey(SDL_SCANCODE_T, 0) == 0 && sc3k_host_hotkey(SDL_SCANCODE_T, SDL_KMOD_SHIFT) == 0 &&
+              sc3k_host_hotkey(SDL_SCANCODE_T, SDL_KMOD_CTRL) == 0 &&
+              sc3k_host_hotkey(SDL_SCANCODE_Y, SDL_KMOD_GUI) == 0,
+          "typing t, T, Ctrl+T and Cmd+Y reach the guest");
+    CHECK(SDL_InitSubSystem(SDL_INIT_EVENTS), "SDL events for the photo key test");
+    sc3k_host_pump_events();
+    int keys = g_keys_to_guest, photos = g_photos;
+    push_key(SDL_EVENT_KEY_DOWN, SDL_SCANCODE_T, SDL_KMOD_LGUI);
+    push_key(SDL_EVENT_KEY_UP, SDL_SCANCODE_T, SDL_KMOD_LGUI);
+    sc3k_host_pump_events();
+    CHECK(g_photos == photos + 1 && g_keys_to_guest == keys, "Cmd+T takes one photo; press and release are swallowed");
+    sc3k_host_photo_key();
+    CHECK(g_photos == photos + 1, "the menu's report of the same press takes no second photo");
+    SDL_Delay(350);
+    sc3k_host_photo_key();
+    CHECK(g_photos == photos + 2, "a later press from the menu takes the next one");
+    SDL_Delay(350);
+    photos = g_photos - 1;
+    push_key(SDL_EVENT_KEY_DOWN, SDL_SCANCODE_T, SDL_KMOD_NONE);
+    push_key(SDL_EVENT_KEY_UP, SDL_SCANCODE_T, SDL_KMOD_NONE);
+    sc3k_host_pump_events();
+    CHECK(g_photos == photos + 1 && g_keys_to_guest == keys + 2, "a plain t is the game's");
+
+    cfg->photo_enabled = 0;
+    CHECK(sc3k_host_hotkey(SDL_SCANCODE_T, SDL_KMOD_LGUI) == 0, "photo mode off: Cmd+T is no host key");
+    push_key(SDL_EVENT_KEY_DOWN, SDL_SCANCODE_T, SDL_KMOD_LGUI);
+    push_key(SDL_EVENT_KEY_UP, SDL_SCANCODE_T, SDL_KMOD_LGUI);
+    sc3k_host_pump_events();
+    CHECK(g_photos == photos + 1 && g_keys_to_guest == keys + 4, "and both events go to the game, no photo taken");
+    sc3k_host_take_photo();
+    CHECK(g_photos == photos + 1, "nor does the menu's entry point take one");
+    cfg->photo_enabled = 1;
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+}
+
+/* A drop on the window and a Finder "open with" both reach the host as SDL drop events. */
+static void drop(const char *const *paths, int n) {
+    SDL_Event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = SDL_EVENT_DROP_FILE;
+    for (int i = 0; i < n; i++) {
+        ev.drop.data = paths[i];
+        SDL_PushEvent(&ev);
+    }
+    ev.type = SDL_EVENT_DROP_COMPLETE;
+    ev.drop.data = NULL;
+    SDL_PushEvent(&ev);
+    sc3k_host_pump_events();
+}
+
+static const char *make_file(const char *dir, const char *name, const char *text) {
+    static char paths[4][1024];
+    static int next;
+    char *p = paths[next++ % 4];
+    snprintf(p, sizeof paths[0], "%s/%s", dir, name);
+    FILE *f = fopen(p, "wb");
+    if (f) fputs(text, f), fclose(f);
+    return p;
+}
+
+static void test_drop_installs_content(const char *dir) {
+    static char user[1024], dest[1100];
+    snprintf(user, sizeof user, "%s/drop_user", dir);
+    sc3k_host_set_dirs(dir, user);
+    CHECK(SDL_InitSubSystem(SDL_INIT_EVENTS), "SDL events for the drop test");
+    const char *city = make_file(dir, "Dropped Town.sc3", "city"), *other = make_file(dir, "Other Town.sc3", "other");
+    const char *terrain = make_file(dir, "Hills.sct", "hills");
+
+    drop(&city, 1);
+    snprintf(dest, sizeof dest, "%s/overlay/SC3K/Cities/Dropped Town.sc3", sc3k_user_dir());
+    CHECK(access(dest, R_OK) == 0, "a lone dropped city is in the user overlay");
+    CHECK(g_opens == 1 && !strcmp(g_open_name, "Dropped Town.sc3") && !g_open_replace && !g_asks && !g_reports,
+          "with no city open it is opened at once, without a report");
+    drop(&city, 1);
+    CHECK(g_opens == 2 && !strcmp(g_open_name, "Dropped Town.sc3"), "a city that is already installed opens too");
+
+    g_city_is_open = 1;
+    drop(&other, 1);
+    snprintf(dest, sizeof dest, "%s/overlay/SC3K/Cities/Other Town.sc3", sc3k_user_dir());
+    CHECK(access(dest, R_OK) == 0 && g_opens == 2 && g_asks == 1 && !strcmp(g_ask_name, "Other Town.sc3") && !g_reports,
+          "while a city is open the player is asked; nothing loads by itself");
+    g_city_is_open = 0;
+
+    g_open_refused = 1;
+    drop(&other, 1);
+    CHECK(g_opens == 2 && g_reports == 1 && g_reported.already == 1, "a city the game cannot be handed is reported");
+    g_open_refused = 0;
+
+    const char *two[2] = {city, other};
+    drop(two, 2);
+    CHECK(g_opens == 2 && g_asks == 1 && g_reports == 2 && g_reported.already == 2,
+          "two cities are installed and reported, never opened");
+    drop(&terrain, 1);
+    CHECK(g_opens == 2 && g_reports == 3 && g_reported.installed[SC3K_CONTENT_TERRAIN] == 1,
+          "a lone terrain is installed and reported");
+    drop(NULL, 0);
+    CHECK(g_reports == 4 && g_reported.installed[SC3K_CONTENT_TERRAIN] == 0 && g_opens == 2,
+          "each drop batch starts from zero");
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     hle_mem_init();
@@ -582,6 +732,8 @@ int main(int argc, char **argv) {
     test_log_file(dir);
     test_cli();
     test_fullscreen_and_hotkeys();
+    test_photo_hotkey();
+    test_drop_installs_content(dir);
     printf("selftest_host: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
