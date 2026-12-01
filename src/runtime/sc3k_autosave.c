@@ -185,6 +185,47 @@ static int read_rzstring(uint32_t s, char *out, size_t n) {
     return memchr(out, 0, e - b) == NULL;
 }
 
+static pthread_mutex_t g_leaf_mx = PTHREAD_MUTEX_INITIALIZER;
+static char g_open_leaf[GUEST_PATH_MAX];
+
+void sc3k_autosave_open_city(char *out, size_t n) {
+    if (!out || !n) return;
+    pthread_mutex_lock(&g_leaf_mx);
+    snprintf(out, n, "%s", g_open_leaf);
+    pthread_mutex_unlock(&g_leaf_mx);
+}
+
+static char g_leaf_seen[GUEST_PATH_MAX]; /* guest thread's copy: the mutex is only taken on a change */
+static uint32_t g_name_off;              /* city-relative offset of the name string, learned from the getter */
+
+static void publish_leaf(const char *leaf) {
+    if (!strcmp(leaf, g_leaf_seen)) return;
+    snprintf(g_leaf_seen, sizeof g_leaf_seen, "%s", leaf);
+    pthread_mutex_lock(&g_leaf_mx);
+    snprintf(g_open_leaf, sizeof g_open_leaf, "%s", leaf);
+    pthread_mutex_unlock(&g_leaf_mx);
+}
+
+/* Guest thread, every pump call. The getter (a guest call) is used once, while the city is unlocked, to learn where
+ * the name lives; after that the name is read straight from guest memory, a few bounded reads per call, so the latch
+ * follows a load or Save As within one frame. A failed or corrupt read keeps the previous leaf: a stale guard beats
+ * none. `may_call` limits the getter to the once-a-second tick for a city whose getter points outside the city. */
+static void latch_open_leaf(uint32_t city, int may_call) {
+    if (!city) return publish_leaf("");
+    uint32_t obj = g_name_off ? city + g_name_off : 0;
+    if (!obj && may_call && MEM32(city + CITY_LOCK_COUNT) == 0) {
+        g_call_failed = 0;
+        obj = vcall(city, 0x254u, 0, NULL);
+        if (g_call_failed) return;
+        if (obj > city && obj - city <= CITY_MIN_BYTES - 12u) g_name_off = obj - city;
+    }
+    char name[GUEST_PATH_MAX];
+    if (!obj || !read_rzstring(obj, name, sizeof name)) return;
+    const char *bs = strrchr(name, '\\'), *fs = strrchr(name, '/');
+    const char *slash = bs > fs ? bs : fs;
+    publish_leaf(slash ? slash + 1 : name);
+}
+
 /* "<dir>\<city>" with any extension and " (auto ...)" tail dropped, so an autosave of an autosave keeps its city. */
 static int make_stem(const char *name, char *stem, size_t n) {
     const char *bs = strrchr(name, '\\'), *fs = strrchr(name, '/');
@@ -394,8 +435,10 @@ static void check_due(void) {
 }
 
 void sc3k_autosave_pump(void) {
-    if (!t_game_thread || g_busy || !atomic_exchange(&g_check, 0)) return;
+    if (!t_game_thread || g_busy) return;
     g_busy = 1;
-    check_due();
+    const int tick = atomic_exchange(&g_check, 0);
+    latch_open_leaf(current_city(), tick);
+    if (tick) check_due();
     g_busy = 0;
 }

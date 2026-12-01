@@ -592,28 +592,42 @@ static void check_game_settings(void) {
     for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
         unsetenv(vars[i]);
 
+    sc3k_config_defaults(&c);
+    CHECK(c.cloud_sync == 0 && c.cloud_dir[0] == 0, "cloud sync is off by default with no directory override");
+    setenv("SC3K_CLOUD_SYNC", "1", 1);
+    setenv("SC3K_CLOUD_DIR", "/tmp/sc3k cloud", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.cloud_sync == 1 && !strcmp(c.cloud_dir, "/tmp/sc3k cloud"), "cloud environment settings");
+    setenv("SC3K_CLOUD_SYNC", "sometimes", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.cloud_sync == 1, "invalid SC3K_CLOUD_SYNC ignored");
+    unsetenv("SC3K_CLOUD_SYNC");
+    unsetenv("SC3K_CLOUD_DIR");
+
     char dir_tmpl[] = "/tmp/sc3k-cfg-game.XXXXXX";
     char *dir = mkdtemp(dir_tmpl);
     CHECK(dir != NULL, "game mkdtemp succeeds");
     if (!dir) return;
-    c.autosave_minutes = 30, c.autosave_slots = 9;
+    c.speed_keys = 0, c.autosave_minutes = 30, c.autosave_slots = 9;
     CHECK(sc3k_config_save(&c, dir) == 0, "save game settings");
     sc3k_config_t loaded;
     sc3k_config_defaults(&loaded);
     CHECK(sc3k_config_load(&loaded, dir) == 0, "load game settings");
     CHECK(loaded.speed_keys == 0 && loaded.autosave_minutes == 30 && loaded.autosave_slots == 9,
           "round-trip game settings");
+    CHECK(loaded.cloud_sync == 1 && !strcmp(loaded.cloud_dir, "/tmp/sc3k cloud"), "round-trip cloud settings");
     char ini_path[512];
     snprintf(ini_path, sizeof ini_path, "%s/%s", dir, SC3K_CONFIG_FILE);
     FILE *f = fopen(ini_path, "w");
     if (f) {
-        fprintf(f, "[game]\nspeed_keys = maybe\nautosave_minutes = -5\nautosave_slots = 12\n"
+        fprintf(f, "[game]\nspeed_keys = maybe\nautosave_minutes = -5\nautosave_slots = 12\ncloud_sync = perhaps\n"
                    "[mods]\nautosave_minutes = 15\n");
         fclose(f);
     }
     sc3k_config_defaults(&loaded);
     CHECK(sc3k_config_load(&loaded, dir) == 0, "load bad game ini");
-    CHECK(loaded.speed_keys == 1 && loaded.autosave_minutes == 10 && loaded.autosave_slots == 3,
+    CHECK(loaded.speed_keys == 1 && loaded.autosave_minutes == 10 && loaded.autosave_slots == 3 &&
+              loaded.cloud_sync == 0,
           "invalid game ini values and wrong-section keys ignored");
     unlink(ini_path);
     rmdir(dir);

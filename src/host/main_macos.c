@@ -20,6 +20,7 @@
 #include <mach-o/dyld.h>
 
 #include "sc3k_autosave.h"
+#include "sc3k_cloud.h"
 #include "sc3k_config.h"
 #include "sc3k_metal.h"
 #include "sc3k_mods.h"
@@ -851,6 +852,7 @@ int main(int argc, char **argv) {
         return fprintf(stderr, "[host] cannot start the game thread\n"), SDL_Quit(), 1;
     }
 
+    sc3k_cloud_start(g_user_dir);
     while (!atomic_load(&g_game_done) && atomic_load(&g_quit_requests) < 2) {
         SDL_Event ev;
         if (SDL_WaitEventTimeout(&ev, 2) && ev.type != g_wake_event) handle_event(&ev);
@@ -859,6 +861,7 @@ int main(int argc, char **argv) {
         sc3k_autosave_host_tick();
     }
     sc3k_audio_shutdown();
+    sc3k_cloud_stop();
     if (!atomic_load(&g_game_done)) {
         fprintf(stderr, "[host] quit requested twice; leaving without the guest\n");
         _exit(0);

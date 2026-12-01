@@ -20,6 +20,10 @@ void sc3k_autosave_host_tick(void);
 /* Any thread: the last autosave's result line, for the Settings panel. */
 void sc3k_autosave_status(char *out, size_t n);
 
+/* Any thread: the leaf of the city file the game has open ("Berlin.sc3"); "" when no city or it was never saved.
+ * Latched by the guest thread on every message-pump call, so it trails a load or Save As by about one frame. */
+void sc3k_autosave_open_city(char *out, size_t n);
+
 /* Milliseconds on a monotonic clock; selftests swap it for a scripted one. */
 extern uint64_t (*sc3k_autosave_clock_ms)(void);
 
