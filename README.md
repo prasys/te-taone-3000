@@ -162,6 +162,20 @@ It takes single files, whole folders and `.zip` downloads, and sorts each file i
 Files are copied, so your downloads stay where they are. Nothing is ever overwritten: if a different city with the same name is already there, the new one is added as `Name (2).sc3`. New cities show up the next time you open the Load City window.
 
 **File → Show Cities in Finder** opens the folder with your saved and added cities (`~/Library/Application Support/Te Taone 3000/overlay/SC3K/Cities/`). The cities that came with the game stay inside the app.
+### Keep your cities in iCloud Drive
+
+If you play on more than one Mac, Te Tāone 3000 can keep your cities in step through iCloud Drive. It is off until you turn it on: open Settings, go to the Game tab and tick **Sync cities with iCloud Drive**. It starts straight away and needs no restart.
+
+Your cities are copied to `iCloud Drive/Te Taone 3000/Cities`, and cities saved on your other Macs are brought in. Install and turn it on the same way on each Mac. The line under the tick box tells you what it last did.
+
+A few things to know:
+
+- Autosave copies (`<city> (auto 1).sc3` and so on) stay on the Mac that made them.
+- If two Macs change the same city before they have caught up, nothing is lost. The newer one keeps the city's name and the other is kept beside it as `<city> (older copy <date>).sc3`.
+- The city you have open is never replaced underneath you. A newer version from another Mac waits until you close it.
+- Deleting a city on one Mac does not delete it on the other, at least in this version. Delete it on each Mac, and in the iCloud Drive folder, if you want it gone everywhere.
+- Cities saved with Big Cities only open in Te Tāone 3000, so a Mac that is running the original game can't open them.
+- If iCloud Drive is switched off or you're signed out, the line says so and the game carries on as normal. Sync is only for saved cities; settings stay on each Mac.
 
 ## Settings
 
@@ -209,7 +223,7 @@ Sprite loader budget and Sprite loader sleep (µs) decide how quickly buildings 
 
 P pauses; 1–4 set speed (Turtle, Llama, Cheetah, African Swallow) turns the pause and speed keys on or off. Untick it to hand those keys back to the game.
 
-Autosave can run every 5, 10, 15, 30 or 60 minutes, or be Off. Ten minutes is the default. It uses the game's own Save, and it waits while a dialog is open, while you hold a mouse button or type, and for 20 seconds after a city loads. The game pauses for about a second while it writes. Autosave files kept sets how many copies to keep (3 by default), and the oldest one is replaced when a new one is written. Last autosave tells you what the most recent autosave did.
+Autosave can run every 5, 10, 15, 30 or 60 minutes, or be Off. Ten minutes is the default. It uses the game's own Save, and it waits while a dialog is open, while you hold a mouse button or type, and for 20 seconds after a city loads. The game pauses for about a second while it writes. Autosave files kept sets how many copies to keep (3 by default), and the oldest one is replaced when a new one is written. Last autosave tells you what the most recent autosave did. Sync cities with iCloud Drive turns on the city sync described above, and City sync shows how it is going.
 
 Check for updates automatically is off by default. Turn it on to have the game ask GitHub once a day whether a newer release exists; see [Checking for updates](#checking-for-updates) for what is sent.
 

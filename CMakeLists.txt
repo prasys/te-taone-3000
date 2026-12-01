@@ -39,6 +39,7 @@ set(SC3K_FRAMEWORKS
     "-framework Cocoa"
     "-framework AudioToolbox"
     "-framework CoreGraphics"
+    "-framework CoreServices"
     "-framework CoreText"
     "-framework ImageIO"
     "-framework Foundation"
@@ -153,6 +154,7 @@ if(EXISTS "${SC3K_LIFTED_DIR}/lifted_sources.cmake")
         "${SC3K_SRC}/host/sc3k_macos_ui.mm"
         "${SC3K_SRC}/host/sc3k_macos_update.mm"
         "${SC3K_SRC}/host/sc3k_macos_photo.mm"
+        "${SC3K_SRC}/host/sc3k_cloud.mm"
         ${SC3K_RUNTIME_SRCS}
         ${SC3K_METALLIB}
         ${SC3K_APP_ICON})

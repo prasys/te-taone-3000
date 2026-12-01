@@ -80,6 +80,8 @@ typedef struct {
     int speed_keys;
     int autosave_minutes; /* 0 = off */
     int autosave_slots;
+    int cloud_sync;           /* mirror cities with a cloud folder; opt-in */
+    char cloud_dir[512];      /* "" = the iCloud Drive default */
     int first_run_hint_shown; /* one-time quick-keys sheet in the native UI */
     /* Opt-in daily check of the GitHub releases feed: when it last ran (Unix seconds) and the release skipped. */
     int update_check;

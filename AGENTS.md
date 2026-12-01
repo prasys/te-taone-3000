@@ -25,7 +25,7 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
   - `work/refs/sc3kre/` — read-only clone of `nanofives/sc3kre`
 - **Python RE venv (until local `.venv/` is provisioned):** `/Users/pradeesh/orca/workspaces/lego-lotr-recomp/staghorn/.venv/bin/python` (`pefile`, `capstone`, `unicorn`)
 - **macOS `pcrecomp` + `win32hle` + SDL3/Metal reference (read-only):** `/Users/pradeesh/orca/workspaces/lego-lotr-recomp/staghorn`
-- **Tracked first-party extras:** `LICENSE` (GNU GPLv3, `GPL-3.0-or-later`, first-party code; `third_party/pcrecomp/` stays MIT), `assets/TeTaone3000.icns` (original bundle icon, rebuilt by `tools/make_icns.sh <input.png> <output.icns>`), `tools/sc3k_hooks.py` (`148` fail-closed post-lift hooks in `26` shards, applied by `tools/run_lift.py`), `src/runtime/test_mods.sh` (engine mods, GPU glyphs, Modern Camera, hooked-shard verify + `arm64` compile), `tools/register_bundle.sh` (non-fatal post-build LaunchServices re-registration so the bundle icon shows).
+- **Tracked first-party extras:** `LICENSE` (GNU GPLv3, `GPL-3.0-or-later`, first-party code; `third_party/pcrecomp/` stays MIT), `assets/TeTaone3000.icns` (original bundle icon, rebuilt by `tools/make_icns.sh <input.png> <output.icns>`), `tools/sc3k_hooks.py` (`148` fail-closed post-lift hooks in `26` shards, applied by `tools/run_lift.py`), `src/runtime/test_mods.sh` (engine mods, GPU glyphs, Modern Camera, hooked-shard verify + `arm64` compile), `tools/register_bundle.sh` (non-fatal post-build LaunchServices re-registration so the bundle icon shows), `src/runtime/sc3k_cloud_sync.{h,c}` + `src/runtime/test_cloud_sync.sh` (platform-neutral city mirror core, never deletes, never reads guest memory), `src/host/sc3k_cloud.{h,mm}` + `src/host/test_cloud.sh` (worker thread, FSEvents, `SF_DATALESS` guard, `<user>/cloud_sync_manifest.txt`; the open city comes from `sc3k_autosave_open_city()`).
 
 ## Target Binary Facts (`work/game/Apps/`)
 
@@ -55,6 +55,7 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
 - **Game keys & Autosave:** `SC3K_SPEED_KEYS=0|1` (`P` pause, `1`-`4` speed via the game's own messages), `SC3K_AUTOSAVE_MINUTES=0..1440` (default `10`, `0` off), `SC3K_AUTOSAVE_SLOTS=1..9` (default `3`); `sc3k_autosave.c` runs the game's Save command only from the pump hook on the game thread.
 - **Update check (opt-in):** `SC3K_UPDATE_CHECK=0|1` (default `0`; `1` = one automatic check of the GitHub releases feed per day; never in headless or frame-dump runs; test hooks `SC3K_UPDATE_FEED=<absolute local file>` and `SC3K_UPDATE_VERSION=<digits.dots>`, which can only lower the running version)
 - **Photo mode:** `SC3K_PHOTO=0|1` (default `1`; `Cmd+T` / File → Take Photo saves the presented frame as a PNG, off hands the key back to the game), `SC3K_PHOTO_DIR=<dir>` (default `~/Pictures/Te Tāone 3000`, falling back to `<user dir>/Photos`; use it in live tests so pictures never land in the real Pictures folder)
+- **iCloud city sync:** `SC3K_CLOUD_SYNC=0|1` (default `0`, opt-in: it writes the player's cities into their iCloud Drive, live-toggleable in Settings), `SC3K_CLOUD_DIR=<dir>` (override the cloud folder, default `~/Library/Mobile Documents/com~apple~CloudDocs/Te Taone 3000/Cities`; any synced folder, and what tests use; with it set the "iCloud Drive is not available" check is skipped and the directory is created). Never point development runs or tests at the real `~/Library/Mobile Documents`.
 - **Diagnostics:** `SC3K_DUMP_FRAMES=<list>`, `SC3K_DUMP_DIR=<dir>`, `SC3K_PERF=1`, `SC3K_GLYPH_TRACE=1|<lines>` (glyph records drawn and the blits that copy them)
 
 ## macOS `arm64`, `win32hle` & Multi-DLL Pitfalls
@@ -110,4 +111,6 @@ Native Apple Silicon (`arm64` macOS + `Metal.framework` + `SDL3` + `CAMetalLayer
   python3 third_party/pcrecomp/tools/audit_repo.py .
   python3 tools/sc3k_hooks.py --verify
   bash src/runtime/test_mods.sh
+  bash src/runtime/test_cloud_sync.sh
+  bash src/host/test_cloud.sh
   ```

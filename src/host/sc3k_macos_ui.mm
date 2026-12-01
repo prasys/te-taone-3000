@@ -10,6 +10,7 @@
 #include "sc3k_autosave.h"
 #include "sc3k_content.h"
 #include "sc3k_photo.h"
+#include "sc3k_cloud.h"
 #include "sc3k_runtime.h"
 
 namespace {
@@ -158,8 +159,8 @@ static NSImage *bundle_app_icon(NSString *__strong *source);
         *_arrowsKeep, *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth, *_noPause,
         *_simSandbox, *_simGentle;
     NSPopUpButton *_autosaveMinutes, *_autosaveSlots;
-    NSButton *_speedKeys, *_updateCheck;
-    NSTextField *_autosaveStatus;
+    NSButton *_speedKeys, *_updateCheck, *_cloudSync;
+    NSTextField *_autosaveStatus, *_cloudStatus;
     NSButton *_photoMode;
     NSTextField *_photoFolder;
 }
@@ -326,6 +327,8 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
     _autosaveStatus = note("No autosave yet.");
     _photoMode = [self check:"Photo mode: ⌘T saves a picture of the game"];
     _photoFolder = note("");
+    _cloudSync = [self check:"Sync cities with iCloud Drive"];
+    _cloudStatus = note("Sync is off.");
 
     NSView *display = [self grid:@[
         @[ label("Preset:"), _preset ],
@@ -393,6 +396,13 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
                  "The request carries no information about you, your Mac or your cities; like any web request "
                  "it shows GitHub your IP address. App menu → Check for Updates… checks once, now.")
         ],
+        @[ NSGridCell.emptyContentView, _cloudSync ],
+        @[
+            NSGridCell.emptyContentView,
+            note("Copies your cities to iCloud Drive/Te Taone 3000/Cities and brings in cities saved on your other "
+                 "Macs. Autosave copies stay on this Mac. If two Macs change the same city, both versions are kept.")
+        ],
+        @[ label("City sync:"), _cloudStatus ],
     ]];
     NSView *audio = [self grid:@[
         @[ NSGridCell.emptyContentView, _audio ],
@@ -531,6 +541,8 @@ static int is_on(NSButton *b) {
     char line[384];
     sc3k_autosave_status(line, sizeof line);
     _autosaveStatus.stringValue = ns(line);
+    sc3k_cloud_status(line, sizeof line);
+    _cloudStatus.stringValue = ns(line);
 }
 
 - (void)syncFromConfig {
@@ -581,6 +593,7 @@ static int is_on(NSButton *b) {
     sc3k_macos_photo_dir(photoDir, sizeof photoDir);
     _photoFolder.stringValue = ns(photoDir).stringByAbbreviatingWithTildeInPath;
     set_check(_updateCheck, c->update_check);
+    set_check(_cloudSync, c->cloud_sync);
     select_tag(_autosaveMinutes, c->autosave_minutes);
     select_tag(_autosaveSlots, c->autosave_slots);
     [self refreshAutosaveStatus];
@@ -641,6 +654,7 @@ static int is_on(NSButton *b) {
     c->speed_keys = is_on(_speedKeys);
     c->photo_enabled = is_on(_photoMode);
     c->update_check = is_on(_updateCheck);
+    c->cloud_sync = is_on(_cloudSync);
     c->autosave_minutes = (int)_autosaveMinutes.selectedTag;
     c->autosave_slots = (int)_autosaveSlots.selectedTag;
 }
@@ -649,6 +663,7 @@ static int is_on(NSButton *b) {
 - (void)commit {
     if (sc3k_config_save(sc3k_config_global(), sc3k_user_dir()) != 0)
         fprintf(stderr, "[ui] could not save %s/%s\n", sc3k_user_dir(), SC3K_CONFIG_FILE);
+    sc3k_cloud_set_enabled(sc3k_config_global()->cloud_sync);
     sc3k_host_apply_live_settings();
 }
 
@@ -697,6 +712,7 @@ static int is_on(NSButton *b) {
     memcpy(c->dump_dir, keep.dump_dir, sizeof c->dump_dir);
     c->update_last_check = keep.update_last_check;
     memcpy(c->update_skipped, keep.update_skipped, sizeof c->update_skipped);
+    memcpy(c->cloud_dir, keep.cloud_dir, sizeof c->cloud_dir);
     [self commit];
 }
 
