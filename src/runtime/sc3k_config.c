@@ -257,6 +257,8 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->speed_keys = 1;
     cfg->autosave_minutes = 10;
     cfg->autosave_slots = 3;
+    cfg->cloud_sync = 0;
+    cfg->cloud_dir[0] = 0;
     cfg->first_run_hint_shown = 0;
 }
 
@@ -441,6 +443,11 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
             if (parse_int(v, 0, 1440, &i)) cfg->autosave_minutes = i;
         } else if (!strcasecmp(key, "autosave_slots")) {
             if (parse_int(v, 1, 9, &i)) cfg->autosave_slots = i;
+        } else if (!strcasecmp(key, "cloud_sync")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->cloud_sync = i;
+        } else if (!strcasecmp(key, "cloud_dir")) {
+            snprintf(cfg->cloud_dir, sizeof cfg->cloud_dir, "%s", v);
         }
     } else if (sec == SEC_AUDIO) {
         if (!strcasecmp(key, "enabled") || !strcasecmp(key, "audio")) {
@@ -621,8 +628,11 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 cfg->sim_gentle_share, cfg->audio_enabled ? 1 : 0, (double)cfg->audio_volume, cfg->potato ? 1 : 0,
                 cfg->skip_intro ? 1 : 0, cfg->headless ? 1 : 0, cfg->perf_hud ? 1 : 0, cfg->permissive ? 1 : 0,
                 cfg->dump_frames, cfg->dump_dir) < 0;
-    if (fprintf(f, "\n[game]\nspeed_keys = %d\nautosave_minutes = %d\nautosave_slots = %d\n", cfg->speed_keys ? 1 : 0,
-                cfg->autosave_minutes, cfg->autosave_slots) < 0)
+    if (fprintf(
+            f,
+            "\n[game]\nspeed_keys = %d\nautosave_minutes = %d\nautosave_slots = %d\ncloud_sync = %d\ncloud_dir = %s\n",
+            cfg->speed_keys ? 1 : 0, cfg->autosave_minutes, cfg->autosave_slots, cfg->cloud_sync ? 1 : 0,
+            cfg->cloud_dir) < 0)
         bad = 1;
     if (fprintf(f, "\n[ui]\nfirst_run_hint_shown = %d\n", cfg->first_run_hint_shown ? 1 : 0) < 0) bad = 1;
     if (fflush(f) != 0) bad = 1;
@@ -690,6 +700,8 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         {"SC3K_SPEED_KEYS", SEC_GAME, "speed_keys"},
         {"SC3K_AUTOSAVE_MINUTES", SEC_GAME, "autosave_minutes"},
         {"SC3K_AUTOSAVE_SLOTS", SEC_GAME, "autosave_slots"},
+        {"SC3K_CLOUD_SYNC", SEC_GAME, "cloud_sync"},
+        {"SC3K_CLOUD_DIR", SEC_GAME, "cloud_dir"},
         {"SC3K_SCALE_MODE", SEC_GRAPHICS, "scale_mode"},
         {"SC3K_RETINA_SCALE", SEC_GRAPHICS, "retina_scale"},
         {"SC3K_FPS_CAP", SEC_GRAPHICS, "fps_cap"},

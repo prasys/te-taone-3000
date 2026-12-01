@@ -522,6 +522,49 @@ static void test_autosave(sc3k_config_t *cfg) {
     CHECK(g_execs == before + 1, "and saves one interval later");
 }
 
+static void leaf_is(const char *want, const char *what) {
+    char leaf[512];
+    sc3k_autosave_open_city(leaf, sizeof leaf);
+    CHECK(!strcmp(leaf, want), "%s ('%s', wanted '%s')", what, leaf, want);
+}
+
+static void test_open_leaf(void) {
+    section("open city leaf: latched on every pump call, readable from any thread");
+    set_city(0);
+    tick(2);
+    leaf_is("", "no city: empty");
+    set_city(1);
+    tick(2);
+    leaf_is("Berlin.sc3", "the open city's leaf, directory dropped");
+
+    /* No host tick between these: only the pump runs, as when a load finishes between two once-a-second checks. */
+    put_rzstring(g_city + 0x15Cu, "C:/SC3K/Cities/Rom, Italy.sc3");
+    guest_frame();
+    leaf_is("Rom, Italy.sc3", "a forward-slash path and a Save As rename follow within one pump call");
+    put_rzstring(g_city + 0x15Cu, "");
+    guest_frame();
+    leaf_is("", "a never-saved city has no leaf");
+    put_rzstring(g_city + 0x15Cu, "C:\\SC3K\\Cities\\Kyoto.sc3");
+    guest_frame();
+    MEM32(g_city + 0x160u) = MEM32(g_city + 0x164u) + 8u;
+    guest_frame();
+    leaf_is("Kyoto.sc3", "a corrupt name keeps the previous leaf");
+    MEM32(g_city + 0x144u) = 2;
+    put_rzstring(g_city + 0x15Cu, "C:\\SC3K\\Cities\\Loading.sc3");
+    guest_frame();
+    leaf_is("Loading.sc3", "a city being loaded (locked) is named at once");
+    MEM32(g_city + 0x144u) = 0;
+    set_city(0);
+    guest_frame();
+    leaf_is("", "city closed: empty");
+    char tiny[4];
+    set_city(1);
+    put_rzstring(g_city + 0x15Cu, "C:\\SC3K\\Cities\\Berlin.sc3");
+    guest_frame();
+    sc3k_autosave_open_city(tiny, sizeof tiny);
+    CHECK(!strcmp(tiny, "Ber"), "a short buffer is truncated, terminated ('%s')", tiny);
+}
+
 int main(void) {
     sc3k_config_t *cfg = sc3k_config_global();
     cfg->modern_camera = 1;
@@ -546,6 +589,8 @@ int main(void) {
     build_game();
     test_keys(cfg);
     test_autosave(cfg);
+    cfg->autosave_minutes = 0;
+    test_open_leaf();
     snprintf(o, sizeof o, "rm -rf '%s'", g_root);
     if (system(o) != 0) fprintf(stderr, "could not remove %s\n", g_root);
     printf("selftest_autosave: %d passed, %d failed\n", g_pass, g_fail);
