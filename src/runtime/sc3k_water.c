@@ -57,7 +57,7 @@ static void pchip(const uint8_t st[STOPS][4], int ch, uint8_t out[256][3]) {
 }
 
 static uint16_t pack565(const uint8_t c[3]) {
-    return (uint16_t)(((c[0] >> 3) << 11) | ((c[1] >> 2) << 5) | (c[2] >> 3));
+    return (uint16_t)((c[0] >> 3u) * 0x800u + (c[1] >> 2u) * 0x20u + (c[2] >> 3u));
 }
 
 /* The wall ramps are the surface colour, a little greyer: 0.95 as bright on the lit side, 0.60 on the dark one. */

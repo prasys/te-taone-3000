@@ -76,7 +76,6 @@ static void clear_env(void) {
         "SC3K_REWARDS_SECRET",
         "SC3K_LANDMARK_EFFECTS",
         "SC3K_WATER_COLOUR",
-        "SC3K_ZOOM_KEEP_TOOL",
         "SC3K_LANGUAGE",
     };
     for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
@@ -120,7 +119,6 @@ static void check_defaults(void) {
     CHECK(c.sim_no_churn == 0, "default sim_no_churn 0");
     CHECK(c.sim_sandbox == 0 && c.sim_gentle == 0 && c.sim_gentle_share == 25, "default abandonment options");
     CHECK(c.water_colour == SC3K_WATER_ORIGINAL, "default water colour original");
-    CHECK(c.zoom_keep_tool == 1, "default zoom_keep_tool on");
     CHECK(c.language == SC3K_LANGUAGE_AUTO, "default language auto");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_BALANCED, "defaults are the balanced preset");
 }
@@ -436,66 +434,59 @@ static void check_water_and_language(void) {
     }
 }
 
-/* [game]: water colour, zoom keep tool and game language through env, ini round-trip and invalid values. */
+/* [game]: water colour and game language through env, ini round-trip and invalid values. */
 static void check_game_new_options(void) {
     clear_env();
     sc3k_config_t c;
     sc3k_config_defaults(&c);
     setenv("SC3K_WATER_COLOUR", "river_teal", 1);
-    setenv("SC3K_ZOOM_KEEP_TOOL", "0", 1);
     setenv("SC3K_LANGUAGE", "swedish", 1);
     sc3k_config_apply_env(&c);
     CHECK(c.water_colour == SC3K_WATER_RIVER_TEAL, "SC3K_WATER_COLOUR applied");
-    CHECK(c.zoom_keep_tool == 0, "SC3K_ZOOM_KEEP_TOOL applied");
     CHECK(c.language == SC3K_LANGUAGE_SWEDISH, "SC3K_LANGUAGE applied");
 
     clear_env();
     sc3k_config_defaults(&c);
     setenv("SC3K_WATER_COLOUR", "muddy", 1);
-    setenv("SC3K_ZOOM_KEEP_TOOL", "sometimes", 1);
     setenv("SC3K_LANGUAGE", "klingon", 1);
     sc3k_config_apply_env(&c);
-    CHECK(c.water_colour == SC3K_WATER_ORIGINAL && c.zoom_keep_tool == 1 && c.language == SC3K_LANGUAGE_AUTO,
+    CHECK(c.water_colour == SC3K_WATER_ORIGINAL && c.language == SC3K_LANGUAGE_AUTO,
           "invalid new [game] environment values keep defaults");
     clear_env();
 
     char dir[] = "/tmp/sc3k_gameopts_XXXXXX";
     CHECK(mkdtemp(dir) != NULL, "mkdtemp game options");
     c.water_colour = SC3K_WATER_CLEAR_BLUE;
-    c.zoom_keep_tool = 0;
     c.language = SC3K_LANGUAGE_FRENCH;
     CHECK(sc3k_config_save(&c, dir) == 0, "save new game options");
     sc3k_config_t loaded;
     sc3k_config_defaults(&loaded);
     CHECK(sc3k_config_load(&loaded, dir) == 0, "load new game options");
-    CHECK(loaded.water_colour == SC3K_WATER_CLEAR_BLUE && loaded.zoom_keep_tool == 0 &&
-              loaded.language == SC3K_LANGUAGE_FRENCH,
-          "round-trip water colour, zoom keep tool and language");
+    CHECK(loaded.water_colour == SC3K_WATER_CLEAR_BLUE && loaded.language == SC3K_LANGUAGE_FRENCH,
+          "round-trip water colour and language");
 
     char path[512];
     snprintf(path, sizeof path, "%s/%s", dir, SC3K_CONFIG_FILE);
     FILE *f = fopen(path, "w");
     CHECK(f != NULL, "write new game options ini");
     if (f) {
-        fprintf(f, "[game]\nwater_colour = neon\nzoom_keep_tool = maybe\nlanguage = klingon\n");
+        fprintf(f, "[game]\nwater_colour = neon\nlanguage = klingon\n");
         fclose(f);
     }
     sc3k_config_defaults(&loaded);
     CHECK(sc3k_config_load(&loaded, dir) == 0, "load invalid new game options");
-    CHECK(loaded.water_colour == SC3K_WATER_ORIGINAL && loaded.zoom_keep_tool == 1 &&
-              loaded.language == SC3K_LANGUAGE_AUTO,
+    CHECK(loaded.water_colour == SC3K_WATER_ORIGINAL && loaded.language == SC3K_LANGUAGE_AUTO,
           "invalid new game options ini values ignored");
 
     f = fopen(path, "w");
     CHECK(f != NULL, "write scripted new game options ini");
     if (f) {
-        fprintf(f, "[game]\nwater_colour = deep_ocean\nzoom_keep_tool = false\nlanguage = english_uk\n");
+        fprintf(f, "[game]\nwater_colour = deep_ocean\nlanguage = english_uk\n");
         fclose(f);
     }
     sc3k_config_defaults(&loaded);
     CHECK(sc3k_config_load(&loaded, dir) == 0, "load scripted new game options");
-    CHECK(loaded.water_colour == SC3K_WATER_DEEP_OCEAN && loaded.zoom_keep_tool == 0 &&
-              loaded.language == SC3K_LANGUAGE_ENGLISH_UK,
+    CHECK(loaded.water_colour == SC3K_WATER_DEEP_OCEAN && loaded.language == SC3K_LANGUAGE_ENGLISH_UK,
           "scripted new game options applied");
     unlink(path);
     rmdir(dir);

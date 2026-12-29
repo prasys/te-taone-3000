@@ -84,7 +84,6 @@ void sc3k_landmarks_feed(int site, uint32_t section_va, uint32_t callback_va, ui
 void sc3k_landmarks_retype(void);
 int sc3k_landmarks_restamp(int site);
 void sc3k_water_after_load(uint32_t holder_va, uint32_t id);
-void sc3k_zoomkeep_after_zoom(uint32_t view_va);
 int sc3k_forcebridge_begin(void);
 void sc3k_forcebridge_enter(uint32_t manager_va, uint32_t frame_va);
 void sc3k_forcebridge_end(void);
@@ -447,13 +446,6 @@ def water_hooks():
     ]
 
 
-def zoomkeep_hooks():
-    """Zoom keep (sc3k_zoomkeep.c): the end of the city view's ZoomIn and ZoomOut, where esi is still the view."""
-    return [ins('before', 'zoomkeep.%x' % r, 'SIMSPR.DLL', r, 'sc3k_zoomkeep_after_zoom(esi);',
-                'mov ecx, dword ptr [ebp - 0xc]')
-            for r in (0x42F17, 0x430B4)]
-
-
 def bridge_hooks():
     """Forced bridges over land (sc3k_forcebridge.c): wrap the one bridge-builder call and, inside the builder, answer
     its water, occupant and deck-height reads for the span."""
@@ -508,7 +500,7 @@ def tunnel_hooks():
 
 def all_hooks():
     return dirt_hooks() + city_hooks() + simrun_hooks() + spr_hooks() + misc_hooks() + trains_hooks() + rewards_hooks() \
-        + landmark_hooks() + water_hooks() + zoomkeep_hooks() + bridge_hooks() + tunnel_hooks()
+        + landmark_hooks() + water_hooks() + bridge_hooks() + tunnel_hooks()
 
 
 class HookError(Exception):

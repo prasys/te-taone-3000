@@ -102,7 +102,7 @@ static int find_entry_ci(const char *dir, const char *want, int want_dir, char *
     int found = 0;
     struct dirent *e;
     while (!found && (e = readdir(d)) != NULL) {
-        if (strcasecmp(e->d_name, want)) continue;
+        if (strcasecmp(e->d_name, want) != 0) continue;
         char path[PATH_MAX];
         struct stat st;
         int k = snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
@@ -340,7 +340,6 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->rewards_show_secret = 0;
     cfg->landmark_effects = 0;
     cfg->water_colour = SC3K_WATER_ORIGINAL;
-    cfg->zoom_keep_tool = 1;
     cfg->language = SC3K_LANGUAGE_AUTO;
     cfg->cloud_sync = 0;
     cfg->cloud_dir[0] = 0;
@@ -565,9 +564,6 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
         } else if (!strcasecmp(key, "water_colour")) {
             i = sc3k_config_parse_water_colour(v);
             if (i >= 0) cfg->water_colour = (sc3k_water_colour_t)i;
-        } else if (!strcasecmp(key, "zoom_keep_tool")) {
-            i = parse_bool(v);
-            if (i >= 0) cfg->zoom_keep_tool = i;
         } else if (!strcasecmp(key, "language")) {
             i = sc3k_config_parse_language(v);
             if (i >= 0) cfg->language = (sc3k_language_t)i;
@@ -784,12 +780,11 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 "\n[game]\nspeed_keys = %d\nautosave_minutes = %d\nautosave_slots = %d\n"
                 "modern_trains = %d\nmodern_train_year = %d\nrewards_show_locked = %d\nrewards_show_secret = %d\n"
                 "landmark_effects = %d\ncloud_sync = %d\ncloud_dir = %s\n"
-                "water_colour = %s\nzoom_keep_tool = %d\nlanguage = %s\n",
+                "water_colour = %s\nlanguage = %s\n",
                 cfg->speed_keys ? 1 : 0, cfg->autosave_minutes, cfg->autosave_slots, cfg->modern_trains ? 1 : 0,
                 cfg->modern_train_year, cfg->rewards_show_locked ? 1 : 0, cfg->rewards_show_secret ? 1 : 0,
                 cfg->landmark_effects ? 1 : 0, cfg->cloud_sync ? 1 : 0, cfg->cloud_dir,
-                sc3k_config_water_colour_name(cfg->water_colour), cfg->zoom_keep_tool ? 1 : 0,
-                sc3k_config_language_name(cfg->language)) < 0)
+                sc3k_config_water_colour_name(cfg->water_colour), sc3k_config_language_name(cfg->language)) < 0)
         bad = 1;
     if (fprintf(f, "\n[ui]\nfirst_run_hint_shown = %d\n", cfg->first_run_hint_shown ? 1 : 0) < 0) bad = 1;
     if (fprintf(f, "\n[updates]\ncheck = %d\nlast_check = %lld\nskipped_version = %s\n", cfg->update_check ? 1 : 0,
@@ -867,7 +862,6 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         {"SC3K_REWARDS_SECRET", SEC_GAME, "rewards_show_secret"},
         {"SC3K_LANDMARK_EFFECTS", SEC_GAME, "landmark_effects"},
         {"SC3K_WATER_COLOUR", SEC_GAME, "water_colour"},
-        {"SC3K_ZOOM_KEEP_TOOL", SEC_GAME, "zoom_keep_tool"},
         {"SC3K_LANGUAGE", SEC_GAME, "language"},
         {"SC3K_UPDATE_CHECK", SEC_UPDATES, "check"},
         {"SC3K_CLOUD_SYNC", SEC_GAME, "cloud_sync"},

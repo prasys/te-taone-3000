@@ -203,7 +203,7 @@ Smooth ticker makes the news ticker scroll smoothly, and Fullscreen (⌘↩) put
 
 ### Camera
 
-Modern camera turns on the `WASD`, `Q`/`E`, middle-drag and smooth zoom controls from the table above. Scroll speed, Drag divisor, Drag dead zone and Overscroll control how fast and how far the camera moves. Edge slide lets the camera slide along the edge of the map. With Arrow keys keep scrolling while dragging, you can use the keys and the mouse together. Keep the tool preview after zooming keeps the tool's cursor and preview showing after you zoom in or out.
+Modern camera turns on the `WASD`, `Q`/`E`, middle-drag and smooth zoom controls from the table above. Scroll speed, Drag divisor, Drag dead zone and Overscroll control how fast and how far the camera moves. Edge slide lets the camera slide along the edge of the map. With Arrow keys keep scrolling while dragging, you can use the keys and the mouse together.
 
 ### City & Sim
 

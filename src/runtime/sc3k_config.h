@@ -104,7 +104,6 @@ typedef struct {
     int rewards_show_secret;
     int landmark_effects;
     sc3k_water_colour_t water_colour;
-    int zoom_keep_tool;
     sc3k_language_t language; /* takes effect at the next game start */
     int cloud_sync;           /* mirror cities with a cloud folder; opt-in */
     char cloud_dir[512];      /* "" = the iCloud Drive default */

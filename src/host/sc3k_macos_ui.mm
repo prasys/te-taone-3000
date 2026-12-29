@@ -163,8 +163,8 @@ static NSImage *bundle_app_icon(NSString *__strong *source);
     NSTextField *_sharpnessLbl, *_volumeLbl, *_scrollSpeedLbl, *_dragDivisorLbl, *_deadzoneLbl, *_overscrollLbl,
         *_clockLbl, *_sprBudgetLbl, *_sprSleepLbl, *_hwySpeedLbl, *_gentleShareLbl;
     NSButton *_fullscreen, *_gpuGlyphs, *_vectorGlyphs, *_gpuThread, *_perfHud, *_audio, *_modernCamera, *_edgeSlide,
-        *_arrowsKeep, *_zoomKeep, *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth,
-        *_noPause, *_simSandbox, *_simGentle;
+        *_arrowsKeep, *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth, *_noPause,
+        *_simSandbox, *_simGentle;
     NSPopUpButton *_autosaveMinutes, *_autosaveSlots, *_language;
     NSButton *_speedKeys, *_updateCheck, *_cloudSync;
     NSButton *_modernTrains, *_showLockedRewards, *_landmarkEffects;
@@ -321,7 +321,6 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
     _modernCamera = [self check:"Modern camera"];
     _edgeSlide = [self check:"Edge slide"];
     _arrowsKeep = [self check:"Arrow keys keep scrolling while dragging"];
-    _zoomKeep = [self check:"Keep the tool preview after zooming"];
     _bigCity = [self check:"Big Cities"];
     _runWhileScrolling = [self check:"Keep simulating while scrolling"];
     _sirenFix = [self check:"Siren threshold fix"];
@@ -382,7 +381,6 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
         @[ label("Overscroll:"), [self row:_overscroll label:_overscrollLbl] ],
         @[ NSGridCell.emptyContentView, _edgeSlide ],
         @[ NSGridCell.emptyContentView, _arrowsKeep ],
-        @[ NSGridCell.emptyContentView, _zoomKeep ],
     ]];
     NSView *city = [self grid:@[
         @[ NSGridCell.emptyContentView, _bigCity ],
@@ -615,7 +613,6 @@ static int is_on(NSButton *b) {
     set_check(_modernCamera, c->modern_camera);
     set_check(_edgeSlide, c->camera_edge_slide);
     set_check(_arrowsKeep, c->camera_arrows_keep);
-    set_check(_zoomKeep, c->zoom_keep_tool);
     set_check(_bigCity, c->big_city_enabled);
     set_check(_runWhileScrolling, c->sim_run_while_scrolling);
     set_check(_sirenFix, c->sim_siren_fix);
@@ -687,7 +684,6 @@ static int is_on(NSButton *b) {
     c->modern_camera = is_on(_modernCamera);
     c->camera_edge_slide = is_on(_edgeSlide);
     c->camera_arrows_keep = is_on(_arrowsKeep);
-    c->zoom_keep_tool = is_on(_zoomKeep);
     c->big_city_enabled = is_on(_bigCity);
     c->sim_run_while_scrolling = is_on(_runWhileScrolling);
     c->sim_siren_fix = is_on(_sirenFix);
