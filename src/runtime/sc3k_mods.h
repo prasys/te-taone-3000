@@ -132,6 +132,16 @@ int sc3k_forcebridge_water(uint32_t cell_va); /* -1: not forced, ask the terrain
 int sc3k_forcebridge_deck(uint32_t x, uint32_t z, uint32_t out_va);
 void sc3k_forcebridge_lowered(uint32_t x, uint32_t z, uint32_t out_va);
 void sc3k_forcebridge_occupant(uint32_t cell_va, uint32_t obj_slot_va);
+/* Shared forced-span layer and force tunnel: hook and game-thread prototypes. */
+/* Call from the game thread's message pump: shows a queued refusal. 1 when it showed one. */
+int sc3k_forcespan_poll(void);
+/* Yes / No in the Engineer's Report. body_format holds exactly one %s (the money), other % doubled. 1 on Yes. */
+int sc3k_forcespan_ask(uint32_t manager_va, const char *body_format, uint32_t cost);
+uint32_t sc3k_forcespan_body(uint32_t string_va);
+int sc3k_forcetunnel_wants(void);
+int sc3k_forcetunnel_armed(void);
+int sc3k_forcetunnel_drag(uint32_t manager_va, uint32_t sp, uint32_t *ret);
+int sc3k_forcetunnel_build(uint32_t manager_va, uint32_t frame_va, uint32_t sp);
 
 /* GPU HiDPI .fbf glyph capture (GZServiceD+0x6E54) */
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);

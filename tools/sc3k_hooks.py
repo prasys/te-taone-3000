@@ -93,6 +93,11 @@ int sc3k_forcebridge_water(uint32_t cell_va);
 int sc3k_forcebridge_deck(uint32_t x, uint32_t z, uint32_t out_va);
 void sc3k_forcebridge_lowered(uint32_t x, uint32_t z, uint32_t out_va);
 void sc3k_forcebridge_occupant(uint32_t cell_va, uint32_t obj_slot_va);
+uint32_t sc3k_forcespan_body(uint32_t string_va);
+int sc3k_forcetunnel_wants(void);
+int sc3k_forcetunnel_armed(void);
+int sc3k_forcetunnel_drag(uint32_t manager_va, uint32_t sp, uint32_t *ret);
+int sc3k_forcetunnel_build(uint32_t manager_va, uint32_t frame_va, uint32_t sp);
 static inline uint32_t sc3k_gridb_clamp(uint32_t v, uint32_t dim) {
     return (int32_t)v > (int32_t)dim - 1 ? dim - 1u : v;
 }
@@ -482,9 +487,28 @@ def bridge_hooks():
     return hs
 
 
+def tunnel_hooks():
+    """Force tunnel (sc3k_forcetunnel.c) and the forced spans' dialog text (sc3k_forcespan.c)."""
+    m = 'SIMNTWRK.DLL'
+    return [
+        ins('entry', 'tunnel.drag', m, 0x14A23,
+            'if (sc3k_forcetunnel_wants()) { uint32_t _ftr = 0; int _fth; RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); '
+            '_fth = sc3k_forcetunnel_drag(ecx, esp, &_ftr); RECOMP_REGS_IN(); '
+            'if (_fth) { eax = _ftr; esp += 36; { RECOMP_REGS_OUT(); return; } } }',
+            'mov eax, 0xae79dc'),
+        sub('tunnel.build', m, 0x14FA3,
+            ('RECOMP_ICALL(MEM32(edi + 0x13C));',
+             '{ int _ft = -1; if (sc3k_forcetunnel_armed()) { RECOMP_REGS_OUT(); '
+             '_ft = sc3k_forcetunnel_build(ecx, ebp, esp); RECOMP_REGS_IN(); } '
+             'if (_ft < 0) RECOMP_ICALL(MEM32(edi + 0x13C)); else { esp += 0x3Cu; SET_LO8(eax, _ft); } }')),
+        ins('before', 'forcespan.body', m, 0x060DC, 'MEM32(esp) = sc3k_forcespan_body(MEM32(esp));',
+            'call 0xac7071'),
+    ]
+
+
 def all_hooks():
     return dirt_hooks() + city_hooks() + simrun_hooks() + spr_hooks() + misc_hooks() + trains_hooks() + rewards_hooks() \
-        + landmark_hooks() + water_hooks() + zoomkeep_hooks() + bridge_hooks()
+        + landmark_hooks() + water_hooks() + zoomkeep_hooks() + bridge_hooks() + tunnel_hooks()
 
 
 class HookError(Exception):
