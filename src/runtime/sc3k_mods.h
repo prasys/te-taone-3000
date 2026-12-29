@@ -121,6 +121,18 @@ int sc3k_forcespan_get(void);
 /* Game thread, from a network-manager hook: queue `reason` (UTF-8, copied) for the player once the drag is over. */
 void sc3k_forcespan_refuse(uint32_t manager_va, const char *reason);
 
+/* Forced bridges over land (sc3k_forcebridge.c): lifted-shard hooks, game thread only. begin() runs at the builder's
+ * call site with its six arguments at g_esp; its value is used as a literal in the hooked code. */
+enum { SC3K_FB_STOCK, SC3K_FB_FORCED, SC3K_FB_REFUSED };
+int sc3k_forcebridge_begin(void);
+void sc3k_forcebridge_enter(uint32_t manager_va, uint32_t frame_va);
+void sc3k_forcebridge_end(void);
+int sc3k_forcebridge_armed(void);
+int sc3k_forcebridge_water(uint32_t cell_va); /* -1: not forced, ask the terrain */
+int sc3k_forcebridge_deck(uint32_t x, uint32_t z, uint32_t out_va);
+void sc3k_forcebridge_lowered(uint32_t x, uint32_t z, uint32_t out_va);
+void sc3k_forcebridge_occupant(uint32_t cell_va, uint32_t obj_slot_va);
+
 /* GPU HiDPI .fbf glyph capture (GZServiceD+0x6E54) */
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);
 

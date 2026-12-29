@@ -85,6 +85,14 @@ void sc3k_landmarks_retype(void);
 int sc3k_landmarks_restamp(int site);
 void sc3k_water_after_load(uint32_t holder_va, uint32_t id);
 void sc3k_zoomkeep_after_zoom(uint32_t view_va);
+int sc3k_forcebridge_begin(void);
+void sc3k_forcebridge_enter(uint32_t manager_va, uint32_t frame_va);
+void sc3k_forcebridge_end(void);
+int sc3k_forcebridge_armed(void);
+int sc3k_forcebridge_water(uint32_t cell_va);
+int sc3k_forcebridge_deck(uint32_t x, uint32_t z, uint32_t out_va);
+void sc3k_forcebridge_lowered(uint32_t x, uint32_t z, uint32_t out_va);
+void sc3k_forcebridge_occupant(uint32_t cell_va, uint32_t obj_slot_va);
 static inline uint32_t sc3k_gridb_clamp(uint32_t v, uint32_t dim) {
     return (int32_t)v > (int32_t)dim - 1 ? dim - 1u : v;
 }
@@ -441,9 +449,42 @@ def zoomkeep_hooks():
             for r in (0x42F17, 0x430B4)]
 
 
+def bridge_hooks():
+    """Forced bridges over land (sc3k_forcebridge.c): wrap the one bridge-builder call and, inside the builder, answer
+    its water, occupant and deck-height reads for the span."""
+    m = 'SIMNTWRK.DLL'
+    hs = [
+        sub('forcebridge.call', m, 0x14D9E,
+            ('RECOMP_ICALL(MEM32(edx + 0x144));',
+             '{ int _fb; RECOMP_REGS_OUT(); _fb = sc3k_forcebridge_begin(); RECOMP_REGS_IN(); '
+             'if (_fb == 2) { eax = 1u; esp += 24u; } else { RECOMP_ICALL(MEM32(edx + 0x144)); '
+             'if (_fb) { RECOMP_REGS_OUT(); sc3k_forcebridge_end(); RECOMP_REGS_IN(); } } }')),
+        ins('before', 'forcebridge.enter', m, 0x1241, 'sc3k_forcebridge_enter(ecx, ebp);', 'mov ebx, ecx'),
+        sub('forcebridge.water', m, 0x12EB,
+            ('RECOMP_CALL(sub_00AD6D69);',
+             '{ const int _fbw = sc3k_forcebridge_water(edi); if (_fbw >= 0) { SET_LO8(eax, _fbw); esp += 4u; } '
+             'else RECOMP_CALL(sub_00AD6D69); }')),
+        sub('forcebridge.occupant', m, 0x1304,
+            ('RECOMP_ICALL(MEM32(eax + 0x78));',
+             'RECOMP_ICALL(MEM32(eax + 0x78)); if (sc3k_forcebridge_armed()) { RECOMP_REGS_OUT(); '
+             'sc3k_forcebridge_occupant(edi, ebp - 0x98u); RECOMP_REGS_IN(); }')),
+    ]
+    for r in (0x1368, 0x13B9):
+        hs.append(sub('forcebridge.deck.%x' % r, m, r,
+                      ('RECOMP_CALL(sub_00ADA5B5);',
+                       'if (sc3k_forcebridge_deck(MEM32(esp), MEM32(esp + 4u), MEM32(esp + 8u))) '
+                       '{ SET_LO8(eax, 1); esp += 12u; } else RECOMP_CALL(sub_00ADA5B5);')))
+    for r in (0x1DBB, 0x1DF4):
+        hs.append(sub('forcebridge.lower.%x' % r, m, r,
+                      ('RECOMP_CALL(sub_00ADA5B5);',
+                       '{ const uint32_t _fbx = MEM32(esp), _fbz = MEM32(esp + 4u), _fbo = MEM32(esp + 8u); '
+                       'RECOMP_CALL(sub_00ADA5B5); sc3k_forcebridge_lowered(_fbx, _fbz, _fbo); }')))
+    return hs
+
+
 def all_hooks():
     return dirt_hooks() + city_hooks() + simrun_hooks() + spr_hooks() + misc_hooks() + trains_hooks() + rewards_hooks() \
-        + landmark_hooks() + water_hooks() + zoomkeep_hooks()
+        + landmark_hooks() + water_hooks() + zoomkeep_hooks() + bridge_hooks()
 
 
 class HookError(Exception):
