@@ -960,7 +960,7 @@ static void check_updates(void) {
     clear_env();
     sc3k_config_t c;
     sc3k_config_defaults(&c);
-    CHECK(c.update_check == 0 && c.update_last_check == 0 && c.update_skipped[0] == 0,
+    CHECK(c.update_check == 0 && c.update_asked == 0 && c.update_last_check == 0 && c.update_skipped[0] == 0,
           "update check is opt-in: off, never run, nothing skipped");
     setenv("SC3K_UPDATE_CHECK", "1", 1);
     sc3k_config_apply_env(&c);
@@ -976,13 +976,14 @@ static void check_updates(void) {
     char dir[] = "/tmp/sc3k_updates_XXXXXX";
     CHECK(mkdtemp(dir) != NULL, "mkdtemp updates");
     c.update_check = 1;
+    c.update_asked = 1;
     c.update_last_check = 1796115860123LL;
     snprintf(c.update_skipped, sizeof c.update_skipped, "0.4.1");
     CHECK(sc3k_config_save(&c, dir) == 0, "save update settings");
     sc3k_config_t loaded;
     sc3k_config_defaults(&loaded);
     CHECK(sc3k_config_load(&loaded, dir) == 0, "load update settings");
-    CHECK(loaded.update_check == 1 && loaded.update_last_check == 1796115860123LL &&
+    CHECK(loaded.update_check == 1 && loaded.update_asked == 1 && loaded.update_last_check == 1796115860123LL &&
               !strcmp(loaded.update_skipped, "0.4.1"),
           "round-trip update check, 64-bit last check time and skipped version");
 
@@ -999,12 +1000,13 @@ static void check_updates(void) {
         FILE *f = fopen(path, "w");
         CHECK(f != NULL, "write invalid update settings");
         if (!f) continue;
-        fprintf(f, "[updates]\ncheck = perhaps\nlast_check = -5\nskipped_version = %s\n", bad_skips[i]);
+        fprintf(f, "[updates]\ncheck = perhaps\nasked = perhaps\nlast_check = -5\nskipped_version = %s\n",
+                bad_skips[i]);
         fclose(f);
         sc3k_config_defaults(&loaded);
         loaded.update_last_check = 42;
-        CHECK(sc3k_config_load(&loaded, dir) == 0 && loaded.update_check == 0 && loaded.update_last_check == 42 &&
-                  loaded.update_skipped[0] == 0,
+        CHECK(sc3k_config_load(&loaded, dir) == 0 && loaded.update_check == 0 && loaded.update_asked == 0 &&
+                  loaded.update_last_check == 42 && loaded.update_skipped[0] == 0,
               bad_skips[i]);
     }
     FILE *f = fopen(path, "w");

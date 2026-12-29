@@ -100,10 +100,10 @@ Pull the latest version of this repository and run the same command again. If th
 
 ### Checking for updates
 
-The game does not look for updates unless you ask it to. Out of the box it makes no network request for this at all.
+The game does not look for updates unless you say so. The first time it starts it asks once whether it may check automatically; until you agree, it makes no network request for this at all.
 
 - **Te Tāone 3000 → Check for Updates…** asks GitHub once, right now, which release is newest, and tells you whether you are up to date.
-- **Settings → Game → Check for updates automatically** (off by default) does the same check by itself, at most once a day, a few seconds after the game starts. It stays quiet when you are offline or the check fails.
+- **Settings → Game → Check for updates automatically** (off unless you agreed to the question) does the same check by itself, at most once a day, a few seconds after the game starts. It stays quiet when you are offline or the check fails.
 
 What is sent: one plain web request to `api.github.com` for this project's public list of releases. It carries no identifier and nothing about you, your Mac or your cities; like any web request it shows GitHub your IP address.
 
@@ -239,7 +239,7 @@ Game language lets you play the game in another language. Automatic is the defau
 
 Autosave can run every 5, 10, 15, 30 or 60 minutes, or be Off. Ten minutes is the default. It uses the game's own Save, and it waits while a dialog is open, while you hold a mouse button or type, and for 20 seconds after a city loads. The game pauses for about a second while it writes. Autosave files kept sets how many copies to keep (3 by default), and the oldest one is replaced when a new one is written. Last autosave tells you what the most recent autosave did. Sync cities with iCloud Drive turns on the city sync described above, and City sync shows how it is going.
 
-Check for updates automatically is off by default. Turn it on to have the game ask GitHub once a day whether a newer release exists; see [Checking for updates](#checking-for-updates) for what is sent.
+Check for updates automatically is off unless you agree when the game asks on its first start. Turn it on to have the game ask GitHub once a day whether a newer release exists; see [Checking for updates](#checking-for-updates) for what is sent.
 
 ### Audio
 

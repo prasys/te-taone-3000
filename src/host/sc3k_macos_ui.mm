@@ -700,6 +700,7 @@ static int is_on(NSButton *b) {
     c->landmark_effects = is_on(_landmarkEffects);
     c->speed_keys = is_on(_speedKeys);
     c->photo_enabled = is_on(_photoMode);
+    if (is_on(_updateCheck) != c->update_check) c->update_asked = 1;
     c->update_check = is_on(_updateCheck);
     c->cloud_sync = is_on(_cloudSync);
     c->autosave_minutes = (int)_autosaveMinutes.selectedTag;
@@ -772,6 +773,7 @@ static int is_on(NSButton *b) {
     c->permissive = keep.permissive;
     memcpy(c->dump_frames, keep.dump_frames, sizeof c->dump_frames);
     memcpy(c->dump_dir, keep.dump_dir, sizeof c->dump_dir);
+    c->update_asked = keep.update_asked;
     c->update_last_check = keep.update_last_check;
     memcpy(c->update_skipped, keep.update_skipped, sizeof c->update_skipped);
     memcpy(c->cloud_dir, keep.cloud_dir, sizeof c->cloud_dir);

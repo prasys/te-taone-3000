@@ -110,6 +110,7 @@ typedef struct {
     int first_run_hint_shown; /* one-time quick-keys sheet in the native UI */
     /* Opt-in daily check of the GitHub releases feed: when it last ran (Unix seconds) and the release skipped. */
     int update_check;
+    int update_asked; /* the one-time "check automatically?" question was shown, or the player chose in Settings */
     int64_t update_last_check;
     char update_skipped[24];
     /* Photo mode: Cmd+T saves the game's picture as a PNG; an empty dir means the Pictures folder. */

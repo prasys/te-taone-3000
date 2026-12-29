@@ -606,6 +606,9 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
         if (!strcasecmp(key, "check")) {
             i = parse_bool(v);
             if (i >= 0) cfg->update_check = i;
+        } else if (!strcasecmp(key, "asked")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->update_asked = i;
         } else if (!strcasecmp(key, "last_check")) {
             char *end;
             errno = 0;
@@ -787,8 +790,9 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 sc3k_config_water_colour_name(cfg->water_colour), sc3k_config_language_name(cfg->language)) < 0)
         bad = 1;
     if (fprintf(f, "\n[ui]\nfirst_run_hint_shown = %d\n", cfg->first_run_hint_shown ? 1 : 0) < 0) bad = 1;
-    if (fprintf(f, "\n[updates]\ncheck = %d\nlast_check = %lld\nskipped_version = %s\n", cfg->update_check ? 1 : 0,
-                (long long)cfg->update_last_check, cfg->update_skipped) < 0)
+    if (fprintf(f, "\n[updates]\ncheck = %d\nasked = %d\nlast_check = %lld\nskipped_version = %s\n",
+                cfg->update_check ? 1 : 0, cfg->update_asked ? 1 : 0, (long long)cfg->update_last_check,
+                cfg->update_skipped) < 0)
         bad = 1;
     if (fprintf(f, "\n[photo]\nenabled = %d\ndir = %s\n", cfg->photo_enabled ? 1 : 0, cfg->photo_dir) < 0) bad = 1;
     if (fflush(f) != 0) bad = 1;
