@@ -88,7 +88,7 @@ static void f_occupant_at(void) {
 }
 static void f_major(void) {
     g_guest_calls++;
-    RET(MEM32(g_ecx + 4u), 0);
+    RET(0x5A5A5A00u | (MEM32(g_ecx + 4u)), 0); /* like the game: only al is set */
 }
 static void f_release(void) {
     g_guest_calls++;

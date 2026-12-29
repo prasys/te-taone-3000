@@ -64,9 +64,9 @@ static int occupant_major(uint32_t manager, uint32_t layer_off, int x, int z) {
     if (!(vcall(MEM32(manager + layer_off), SLOT_CELL_OCCUPANT, 2, args) & 0xFFu)) return -1;
     const uint32_t obj = MEM32(out);
     if (!readable(obj, 4u)) return -1;
-    const uint32_t major = vcall(obj, SLOT_MAJOR, 0, NULL);
+    const uint32_t major = vcall(obj, SLOT_MAJOR, 0, NULL) & 0xFFu; /* only al is set */
     vcall(obj, SLOT_RELEASE, 0, NULL);
-    return (int)(major & 0x7FFFFFFFu);
+    return (int)major;
 }
 
 static int vertex(uint32_t manager, int x, int z) {
@@ -289,7 +289,7 @@ void sc3k_forcebridge_occupant(uint32_t cell_va, uint32_t obj_slot_va) {
     if (!g_armed || !(g_eax & 0xFFu) || !readable(cell_va, 8u) || !readable(obj_slot_va, 4u) || !cell_in_span(cell_va))
         return;
     const uint32_t obj = MEM32(obj_slot_va);
-    if (!readable(obj, 4u) || vcall(obj, SLOT_MAJOR, 0, NULL) != MAJOR_TREE) return;
+    if (!readable(obj, 4u) || (vcall(obj, SLOT_MAJOR, 0, NULL) & 0xFFu) != MAJOR_TREE) return;
     vcall(obj, SLOT_RELEASE, 0, NULL);
     MEM32(obj_slot_va) = 0;
     g_eax &= ~0xFFu;
