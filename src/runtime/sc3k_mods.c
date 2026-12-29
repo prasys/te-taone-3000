@@ -5,6 +5,7 @@
 #include "sc3k_mods.h"
 
 #include "sc3k_config.h"
+#include "sc3k_guest_call.h"
 #include "win32hle.h"
 
 #include <math.h>
@@ -42,25 +43,6 @@ static int big_on(void) {
     return cfg()->big_city_enabled != 0;
 }
 
-/* Thiscall into lifted code from a hook whose caller flushed its registers (RECOMP_REGS_OUT): pushes the
- * stdcall args below the live guest esp and puts every register back afterwards. */
-static uint32_t guest_thiscall(uint32_t va, uint32_t self, int nargs, const uint32_t *args) {
-    recomp_func_t f = recomp_lookup(va);
-    if (!f) return 0;
-    const uint32_t sv[8] = {g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi};
-    const uint32_t cur = g_cur_func;
-    for (int i = nargs - 1; i >= 0; i--)
-        PUSH32(g_esp, args[i]);
-    PUSH32(g_esp, RECOMP_RETADDR);
-    g_ecx = self;
-    f();
-    const uint32_t ret = g_eax;
-    g_eax = sv[0], g_ecx = sv[1], g_edx = sv[2], g_ebx = sv[3], g_esp = sv[4], g_ebp = sv[5], g_esi = sv[6],
-    g_edi = sv[7];
-    g_cur_func = cur;
-    return ret;
-}
-
 /* ---- SIMSPR .rdata camera feel (five per-zoom keyboard steps + right-drag dead zone) ---- */
 
 static int sane_float(float v) {
@@ -90,6 +72,9 @@ void sc3k_mods_apply_config(const sc3k_config_t *c) {
     if (!c) c = cfg();
     g_spr_wide = c->big_city_enabled != 0;
     sync_spr_rdata(c);
+    sc3k_trains_set(c->modern_trains, c->modern_train_year);
+    sc3k_rewards_set(c->rewards_show_locked, c->rewards_show_secret);
+    sc3k_landmarks_set(c->landmark_effects);
     sc3k_glyphs_on_primary_present();
 }
 
@@ -508,13 +493,13 @@ int sc3k_mod_spr_journal_apply(uint32_t iso) {
     if (!g_spr_wide) return 0;
     const uint32_t lk = iso + 0x46Cu, lvt = MEM32(lk);
     const uint32_t w = MEM32(iso + 0x14u), h = MEM32(iso + 0x18u), live = MEM32(iso + 0x28u);
-    guest_thiscall(MEM32(lvt + 4u), lk, 0, NULL);
+    sc3k_guest_call(MEM32(lvt + 4u), lk, 0, NULL);
     for (uint32_t rp = MEM32(iso + 0x448u); rp && rp < MEM32(iso + 0x44Cu); rp += 4u) {
         const uint32_t r = MEM32(rp), op = r & 3u, z = (r >> 2) & 7u, x = (r >> 5) & 0x7FFu, y = (r >> 16) & 0x7FFu;
         if ((op != 0 && op != 2u) || z > 4u || x >= w || y >= h) continue;
         if (z == live) {
             const uint32_t args[5] = {x, y, 1u, op == 2u ? 8u : 0x10u, 0};
-            guest_thiscall(MEM32(MEM32(iso) + 0x78u), iso, 5, args);
+            sc3k_guest_call(MEM32(MEM32(iso) + 0x78u), iso, 5, args);
             continue;
         }
         const uint32_t fl = MEM32(MEM32(iso + 0x24u) + 4u * x) + y * 0x14u + 0x10u;
@@ -522,7 +507,7 @@ int sc3k_mod_spr_journal_apply(uint32_t iso) {
         MEM16(fl) = op == 2u ? (uint16_t)(MEM16(fl) | m) : (uint16_t)(MEM16(fl) & (uint16_t)~m);
     }
     MEM32(iso + 0x44Cu) = MEM32(iso + 0x448u);
-    guest_thiscall(MEM32(lvt + 8u), lk, 0, NULL);
+    sc3k_guest_call(MEM32(lvt + 8u), lk, 0, NULL);
     return 1;
 }
 
@@ -530,7 +515,7 @@ int sc3k_mod_spr_journal_apply(uint32_t iso) {
 
 static int pick_tile(uint32_t cm, int32_t sx, int32_t sy) {
     const uint32_t args[7] = {(uint32_t)sx, (uint32_t)sy, g_ebp + 8u, g_ebp + 0xCu, 1u, 0, 0};
-    return (guest_thiscall(SPR_PICK, cm, 7, args) & 0xFFu) != 0;
+    return (sc3k_guest_call(SPR_PICK, cm, 7, args) & 0xFFu) != 0;
 }
 
 static int step_allowed(uint32_t cm, int32_t w, int32_t h, int32_t cx, int32_t cy, int pct) {
@@ -695,6 +680,10 @@ uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count) {
 
 uint32_t sc3k_mod_dstr256_clamp(uint32_t n) {
     return n > 256u ? 256u : n;
+}
+
+void sc3k_mod_disaster_layer_init(uint32_t layer_va) {
+    if (layer_va && hle_vm_readable_bytes(layer_va) >= 0xBCu) MEM32(layer_va + 0xB8u) = 0;
 }
 
 uint32_t sc3k_mod_churn_value(uint32_t kind, uint32_t orig) {

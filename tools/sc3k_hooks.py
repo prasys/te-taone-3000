@@ -68,6 +68,21 @@ void sc3k_mod_ticker_paint(uint32_t ticker_va);
 uint32_t sc3k_mod_lv_avg_clamp(uint32_t sum, uint32_t count);
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);
 void sc3k_glyphs_capture_world_view(uint32_t iso_va);
+void sc3k_mod_disaster_layer_init(uint32_t layer_va);
+void sc3k_trains_begin(uint32_t producer_va);
+void sc3k_trains_end(void);
+uint32_t sc3k_trains_types_first(uint32_t orig);
+uint32_t sc3k_trains_types_last(uint32_t orig);
+uint32_t sc3k_trains_types_pick(uint32_t orig);
+void sc3k_trains_vehicle_init(uint32_t vehicle_va, uint32_t desc_va);
+void sc3k_trains_vehicle_shutdown(uint32_t vehicle_va);
+uint32_t sc3k_trains_sound(uint32_t vehicle_va, uint32_t id);
+void sc3k_rewards_fill(uint32_t adv_va, uint32_t catalog_va);
+int sc3k_rewards_grey_rows(uint32_t mode);
+int sc3k_rewards_select(uint32_t catalog_va, uint32_t list_va);
+void sc3k_landmarks_feed(int site, uint32_t section_va, uint32_t callback_va, uint32_t context);
+void sc3k_landmarks_retype(void);
+int sc3k_landmarks_restamp(int site);
 static inline uint32_t sc3k_gridb_clamp(uint32_t v, uint32_t dim) {
     return (int32_t)v > (int32_t)dim - 1 ? dim - 1u : v;
 }
@@ -77,9 +92,11 @@ static inline uint32_t sc3k_gridb_clamp(uint32_t v, uint32_t dim) {
 
 class Hook:
     """kind: sub (replace text inside the instruction at va), before/after (insert lines around it),
-    entry (after the function's first label), top (after its RECOMP_ENTER)."""
+    entry (after the function's first label), top (after its RECOMP_ENTER), every (sub in each of the `copies`
+    lifted copies of an instruction that several functions share)."""
 
-    def __init__(self, hid, mod, rva, kind, code=None, subs=None, expect=None):
+    def __init__(self, hid, mod, rva, kind, code=None, subs=None, expect=None, copies=1):
+        self.copies = copies
         self.hid, self.mod, self.rva, self.kind, self.code, self.subs, self.expect = hid, mod, rva, kind, code, subs or [], expect
 
     def va(self, bases):
@@ -327,8 +344,87 @@ def misc_hooks():
     ]
 
 
+def trains_hooks():
+    """Modern trains (sc3k_trains.c) and the disaster layer's uninitialised field."""
+    m = 'STRTSIM.DLL'
+    hs = [
+        sub('trains.create', m, 0x17A4C,
+            ('RECOMP_CALL(sub_00D275C9);',
+             '{ RECOMP_REGS_OUT(); sc3k_trains_begin(esi); RECOMP_REGS_IN(); RECOMP_CALL(sub_00D275C9); '
+             'sc3k_trains_end(); }')),
+        sub('trains.types.last', m, 0x17745,
+            ('eax = MEM32(ecx + 0x4);', 'eax = sc3k_trains_types_last(MEM32(ecx + 0x4));')),
+        sub('trains.types.first', m, 0x17748, ('ecx = MEM32(ecx);', 'ecx = sc3k_trains_types_first(MEM32(ecx));')),
+        sub('trains.types.pick', m, 0x1775E,
+            ('eax = eax + MEM32(ecx + 0x20);', 'eax = eax + sc3k_trains_types_pick(MEM32(ecx + 0x20));')),
+        ins('after', 'trains.vehicle.init', m, 0x1AD0E, 'sc3k_trains_vehicle_init(esi, eax);',
+            'mov dword ptr [esi + 0xf8], eax'),
+        ins('before', 'trains.vehicle.shutdown', m, 0x1CB28, 'sc3k_trains_vehicle_shutdown(esi);',
+            'mov ecx, dword ptr [esi + 0xf8]'),
+        sub('trains.sound.push', m, 0x1742D,
+            ('PUSH32(esp, MEM32(eax + 0x30));', 'PUSH32(esp, sc3k_trains_sound(edi, MEM32(eax + 0x30)));')),
+    ]
+    # Every other read of the descriptor's sound id: add, move and remove must name the same id.
+    for r, dst, base, vehicle in ((0x1AD3F, 'eax', 'edx', 'esi'), (0x173F3, 'eax', 'eax', 'edi'),
+                                  (0x18797, 'ecx', 'eax', 'edi'), (0x187BE, 'edx', 'edx', 'edi'),
+                                  (0x187DE, 'edx', 'edx', 'edi'), (0x1CA4E, 'eax', 'eax', 'esi')):
+        hs.append(sub('trains.sound.%x' % r, m, r,
+                      ('%s = MEM32(%s + 0x30);' % (dst, base),
+                       '%s = sc3k_trains_sound(%s, MEM32(%s + 0x30));' % (dst, vehicle, base))))
+    hs.append(sub('dstr.layer_init', 'SIMDSTR.DLL', 0x227D9,
+                  ('RECOMP_CALL(sub_00967978);',
+                   'RECOMP_CALL(sub_00967978); sc3k_mod_disaster_layer_init(eax);')))
+    return hs
+
+
+def rewards_hooks():
+    """Locked rewards in the Rewards window: add the rows after the stock fill, grey them, gate their selection."""
+    return [
+        sub('rewards.fill', 'SIMADV.DLL', 0x0B0A8,
+            ('RECOMP_CALL(sub_0082B1DD);',
+             '{ const uint32_t _rwa = ecx, _rwc = MEM32(esp); RECOMP_CALL(sub_0082B1DD); RECOMP_REGS_OUT(); '
+             'sc3k_rewards_fill(_rwa, _rwc); RECOMP_REGS_IN(); }')),
+        Hook('rewards.row', 'SIMUI.DLL', 0x68AC4, 'every', copies=2,
+             subs=[('if (CMP_NE(_flag_a, _flag_b)) goto L_00C78B24;',
+                    'if (CMP_NE(_flag_a, _flag_b) && !sc3k_rewards_grey_rows(MEM32(edi + 0x24))) goto L_00C78B24;')]),
+        ins('before', 'rewards.select', 'SIMUI.DLL', 0x69281,
+            'if (MEM32(esi + 0x24) == 0x62E92553u) { int _rwh; RECOMP_REGS_OUT(); '
+            '_rwh = sc3k_rewards_select(esi, MEM32(ebp + (-0x10))); RECOMP_REGS_IN(); if (_rwh) goto L_00C794D3; }',
+            'cmp dword ptr [esi + 0x24], 0x22e92581'),
+    ]
+
+
+def landmark_hooks():
+    # Site numbers are the SC3K_LM_* enum in sc3k_mods.h. The rows follow each stock EnumEntries call, with its
+    # section string, callback and context read off the stack before the callee pops them.
+    hs = []
+    for hid, mod, r, site, target in (
+            ('types', 'SC3U.exe', 0x0BC80, 0, 'sub_00486F55'),
+            ('hierarchy', 'SC3U.exe', 0x0BCCB, 1, 'sub_00486F55'),
+            ('landvalue', 'SIMRCI.DLL', 0x1B663, 2, 'sub_00B3C877'),
+            ('aura', 'SIMMISC.DLL', 0x01450, 3, 'sub_00A91A5B'),
+            ('crime', 'SIMSERV.DLL', 0x063C5, 4, 'sub_00B76F08'),
+            ('pollution', 'SIMECO.DLL', 0x047D1, 5, 'sub_009C5C93'),
+            ('valve', 'SIMRCI.DLL', 0x2E12D, 6, 'sub_00B3C877')):
+        hs.append(sub('landmarks.%s' % hid, mod, r,
+                      ('RECOMP_CALL(%s);' % target,
+                       '{ const uint32_t _lm_sec = MEM32(esp), _lm_cb = MEM32(esp + 4u), _lm_ctx = MEM32(esp + 8u); '
+                       'RECOMP_CALL(%s); RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); '
+                       'sc3k_landmarks_feed(%d, _lm_sec, _lm_cb, _lm_ctx); RECOMP_REGS_IN(); }' % (target, site))))
+    for hid, r, first in (('load', 0x02CC2, 'mov eax, 0xa06831'), ('new', 0x023E8, 'push ebp')):
+        hs.append(ins('entry', 'landmarks.retype.%s' % hid, 'SIMGEOM.DLL', r,
+                      '{ RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); sc3k_landmarks_retype(); RECOMP_REGS_IN(); }', first))
+    for hid, mod, r, site, slot in (('crime', 'SIMSERV.DLL', 0x0776E, 4, '(-0x10)'),
+                                    ('pollution', 'SIMECO.DLL', 0x077D7, 5, '(-0x18)')):
+        store = 'MEM8(ebp + %s) = (uint8_t)(MEM8(ebp + %s) & 0);' % (slot, slot)
+        hs.append(sub('landmarks.restamp.%s' % hid, mod, r,
+                      (store, 'if (!sc3k_landmarks_restamp(%d)) %s' % (site, store))))
+    return hs
+
+
 def all_hooks():
-    return dirt_hooks() + city_hooks() + simrun_hooks() + spr_hooks() + misc_hooks()
+    return dirt_hooks() + city_hooks() + simrun_hooks() + spr_hooks() + misc_hooks() + trains_hooks() + rewards_hooks() \
+        + landmark_hooks()
 
 
 class HookError(Exception):
@@ -367,6 +463,8 @@ def func_start(lines, va):
 def apply_one(lines, h, va):
     """Returns 1 if applied now, 0 if already applied; raises HookError on any mismatch."""
     mk = marker(h.hid)
+    if h.kind == 'every':
+        return apply_every(lines, h, va, mk)
     if any(mk in l for l in lines):
         return 0
     if h.kind in ('entry', 'top'):
@@ -403,6 +501,21 @@ def apply_one(lines, h, va):
         lines[hits[0]] = lines[hits[0]].replace(old, new)
     for i in sorted({i for i in blk for old, new in h.subs if new in lines[i]}):
         lines[i] += ' ' + mk
+    return 1
+
+
+def apply_every(lines, h, va, mk):
+    old, new = h.subs[0]
+    hits = [i for i, l in enumerate(lines) if '/* 0x%08X: ' % va in l]
+    done = sum(mk in lines[i] for i in hits)
+    if len(hits) != h.copies or done not in (0, h.copies):
+        raise HookError('%s: %d copies of 0x%08X (%d hooked), expected %d' % (h.hid, len(hits), va, done, h.copies))
+    if done:
+        return 0
+    if any(lines[i].count(old) != 1 for i in hits):
+        raise HookError('%s: expected `%s` in every copy of 0x%08X' % (h.hid, old, va))
+    for i in hits:
+        lines[i] = lines[i].replace(old, new) + ' ' + mk
     return 1
 
 

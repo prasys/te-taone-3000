@@ -160,6 +160,8 @@ static NSImage *bundle_app_icon(NSString *__strong *source);
         *_simSandbox, *_simGentle;
     NSPopUpButton *_autosaveMinutes, *_autosaveSlots;
     NSButton *_speedKeys, *_updateCheck, *_cloudSync;
+    NSButton *_modernTrains, *_showLockedRewards, *_landmarkEffects;
+    NSTextField *_modernTrainYear;
     NSTextField *_autosaveStatus, *_cloudStatus;
     NSButton *_photoMode;
     NSTextField *_photoFolder;
@@ -319,6 +321,14 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
     _noPause = [self check:"Keep simulation running under Budget and Preferences"];
     _simSandbox = [self check:"Sandbox: prevent occupied buildings from abandoning"];
     _simGentle = [self check:"Gentle demand abandonment"];
+    _modernTrains = [self check:"Modern trains from"];
+    _modernTrainYear = [NSTextField textFieldWithString:@"1960"];
+    _modernTrainYear.placeholderString = @"year";
+    _modernTrainYear.target = self;
+    _modernTrainYear.action = @selector(changed:);
+    [_modernTrainYear.widthAnchor constraintEqualToConstant:64].active = YES;
+    _showLockedRewards = [self check:"Show locked rewards and what they need"];
+    _landmarkEffects = [self check:"Landmarks affect the city around them (restart needed)"];
     _tickerSmooth = [self check:"Smooth ticker"];
     _speedKeys = [self check:"P pauses; 1–4 set speed (Turtle, Llama, Cheetah, African Swallow)"];
     _updateCheck = [self check:"Check for updates automatically"];
@@ -366,6 +376,9 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
         @[ NSGridCell.emptyContentView, _lvWrapFix ],
         @[ NSGridCell.emptyContentView, _noChurn ],
         @[ NSGridCell.emptyContentView, _noPause ],
+        @[ NSGridCell.emptyContentView, [NSStackView stackViewWithViews:@[ _modernTrains, _modernTrainYear ]] ],
+        @[ NSGridCell.emptyContentView, _showLockedRewards ],
+        @[ NSGridCell.emptyContentView, _landmarkEffects ],
     ]];
     NSView *performance = [self grid:@[
         @[ label("Sprite loader budget:"), [self row:_sprBudget label:_sprBudgetLbl] ],
@@ -587,6 +600,11 @@ static int is_on(NSButton *b) {
     set_check(_noPause, c->sim_nopause);
     set_check(_simSandbox, c->sim_sandbox);
     set_check(_simGentle, c->sim_gentle);
+    set_check(_modernTrains, c->modern_trains);
+    /* integerValue would show "1,960" and read it back as 1 */
+    _modernTrainYear.stringValue = [NSString stringWithFormat:@"%d", c->modern_train_year];
+    set_check(_showLockedRewards, c->rewards_show_locked);
+    set_check(_landmarkEffects, c->landmark_effects);
     set_check(_speedKeys, c->speed_keys);
     set_check(_photoMode, c->photo_enabled);
     char photoDir[1024];
@@ -602,6 +620,7 @@ static int is_on(NSButton *b) {
     for (NSControl *v in @[ _scrollSpeed, _dragDivisor, _deadzone, _overscroll, _edgeSlide, _arrowsKeep ])
         v.enabled = cam;
     _mapSize.enabled = c->big_city_enabled != 0;
+    _modernTrainYear.enabled = c->modern_trains != 0;
     _sharpness.enabled = c->scale_mode == SC3K_SCALE_SHARP || c->scale_mode == SC3K_SCALE_METALFX;
     _vectorGlyphs.enabled = c->gpu_glyphs != 0;
     [self refreshLabels];
@@ -651,6 +670,11 @@ static int is_on(NSButton *b) {
     c->sim_sandbox = is_on(_simSandbox);
     c->sim_gentle = is_on(_simGentle);
     c->sim_gentle_share = (int)std::lround(_gentleShare.doubleValue);
+    c->modern_trains = is_on(_modernTrains);
+    int year = (int)_modernTrainYear.integerValue;
+    if (year >= 1900 && year <= 2200) c->modern_train_year = year;
+    c->rewards_show_locked = is_on(_showLockedRewards);
+    c->landmark_effects = is_on(_landmarkEffects);
     c->speed_keys = is_on(_speedKeys);
     c->photo_enabled = is_on(_photoMode);
     c->update_check = is_on(_updateCheck);
@@ -677,8 +701,16 @@ static int is_on(NSButton *b) {
         select_tag(_resolution, -2);
         [self showResolution];
     }
+    if (sender == _modernTrainYear) {
+        int year = (int)_modernTrainYear.integerValue;
+        if (year < 1900 || year > 2200) {
+            _modernTrainYear.integerValue = sc3k_config_global()->modern_train_year;
+            return;
+        }
+    }
     [self readIntoConfig];
     _gentleShare.enabled = sc3k_config_global()->sim_gentle != 0;
+    _modernTrainYear.enabled = sc3k_config_global()->modern_trains != 0;
     [self commit];
 }
 

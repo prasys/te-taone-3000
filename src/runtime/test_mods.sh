@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds and runs selftest_mods (engine mods, GPU glyph records, Modern Camera input) on the SDL-free
-# win32hle core, checks the lifted-shard hook prelude against sc3k_mods.h, and, when work/lifted exists,
-# verifies and compiles every hooked shard for arm64.
+# win32hle core, then selftest_autosave and selftest_rewards, checks the lifted-shard hook prelude against
+# sc3k_mods.h, and, when work/lifted exists, verifies and compiles every hooked shard for arm64.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -31,7 +31,7 @@ for f in "$W32"/*.c; do
     "$CC" -c -O1 -g -fwrapv -fno-strict-aliasing -w "${DEFS[@]}" -I"$R32" -I"$W32" "$f" -o "$o"
     OBJS+=("$o")
 done
-for f in sc3k_mods sc3k_glyphs sc3k_input sc3k_autosave sc3k_win32_ext sc3k_config selftest_mods; do
+for f in sc3k_mods sc3k_trains sc3k_rewards sc3k_landmarks sc3k_glyphs sc3k_input sc3k_autosave sc3k_win32_ext sc3k_config selftest_mods; do
     "$CC" -c -std=c11 -O1 -g -Wall -Wextra -Werror "${DEFS[@]}" \
         -I"$ROOT/src/runtime" -I"$ROOT/src/metal" -isystem "$W32" -isystem "$R32" $SDL_CFLAGS \
         "$ROOT/src/runtime/$f.c" -o "$OUT/obj/$f.o"
@@ -47,7 +47,7 @@ SDL_VIDEODRIVER=dummy "$OUT/selftest_mods"
 # selftest_autosave stubs the edit-focus probe and the viewport, so it links only the modules it drives.
 AS_OBJS=()
 for o in "${OBJS[@]}"; do
-    case "$(basename "$o")" in sc3k_mods.o | sc3k_glyphs.o | selftest_mods.o) continue ;; esac
+    case "$(basename "$o")" in sc3k_mods.o | sc3k_landmarks.o | sc3k_glyphs.o | selftest_mods.o) continue ;; esac
     AS_OBJS+=("$o")
 done
 "$CC" -c -std=c11 -O1 -g -Wall -Wextra -Werror "${DEFS[@]}" -I"$ROOT/src/runtime" -isystem "$W32" -isystem "$R32" \
@@ -55,6 +55,19 @@ done
 AS_OBJS+=("$OUT/obj/selftest_autosave.o")
 "$CC" "${AS_OBJS[@]}" $SDL_LIBS -lpthread -lm -o "$OUT/selftest_autosave"
 SDL_VIDEODRIVER=dummy "$OUT/selftest_autosave"
+
+# selftest_rewards fakes the game's classes, so it links only sc3k_rewards and the win32hle core.
+RW_OBJS=()
+for f in guest_mem host_lite hle_path kernel32 kernel32_ext kernel32_crt sc3k_rewards; do
+    RW_OBJS+=("$OUT/obj/$f.o")
+done
+for f in selftest_rewards; do
+    "$CC" -c -std=c11 -O1 -g -Wall -Wextra -Werror "${DEFS[@]}" -I"$ROOT/src/runtime" -isystem "$W32" -isystem "$R32" \
+        "$ROOT/src/runtime/$f.c" -o "$OUT/obj/$f.o"
+    RW_OBJS+=("$OUT/obj/$f.o")
+done
+"$CC" "${RW_OBJS[@]}" $SDL_LIBS -lpthread -lm -o "$OUT/selftest_rewards"
+"$OUT/selftest_rewards"
 
 LIFTED="${SC3K_LIFTED_DIR:-$ROOT/work/lifted}"
 if [[ -f "$LIFTED/dense_layout.json" ]]; then

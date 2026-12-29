@@ -64,6 +64,44 @@ int sc3k_mod_nopause(void);
 int sc3k_mod_nopause_window(int opening);
 int sc3k_mod_nopause_city_view(int holding);
 
+/* Disaster layer: the constructor leaves a saved field as heap garbage. */
+void sc3k_mod_disaster_layer_init(uint32_t layer_va);
+
+/* Modern trains (sc3k_trains.c). The setter is safe from any thread, before or during a game; off until called.
+ * year <= 0 means 1960. Trains already running keep their look and sound. */
+void sc3k_trains_set(int enabled, int year);
+void sc3k_trains_begin(uint32_t producer_va);
+void sc3k_trains_end(void);
+uint32_t sc3k_trains_types_first(uint32_t orig);
+uint32_t sc3k_trains_types_last(uint32_t orig);
+uint32_t sc3k_trains_types_pick(uint32_t orig);
+void sc3k_trains_vehicle_init(uint32_t vehicle_va, uint32_t desc_va);
+void sc3k_trains_vehicle_shutdown(uint32_t vehicle_va);
+uint32_t sc3k_trains_sound(uint32_t vehicle_va, uint32_t id);
+
+/* Locked rewards in the Rewards window (sc3k_rewards.c). Off until set; the setter is safe from any thread. */
+void sc3k_rewards_set(int show_locked, int show_secret);
+void sc3k_rewards_fill(uint32_t adv_va, uint32_t catalog_va);
+int sc3k_rewards_grey_rows(uint32_t mode);
+int sc3k_rewards_select(uint32_t catalog_va, uint32_t list_va);
+
+/* Landmark effects (sc3k_landmarks.c). The switch is read once, at the first hook of a run. */
+enum {
+    SC3K_LM_TYPES,
+    SC3K_LM_HIERARCHY,
+    SC3K_LM_LANDVALUE,
+    SC3K_LM_AURA,
+    SC3K_LM_CRIME,
+    SC3K_LM_POLLUTION,
+    SC3K_LM_VALVE,
+    SC3K_LM_SITES
+};
+void sc3k_landmarks_set(int enabled);
+void sc3k_landmarks_feed(int site, uint32_t section_va, uint32_t callback_va, uint32_t context);
+void sc3k_landmarks_retype(void);
+int sc3k_landmarks_restamp(int site);
+void sc3k_landmarks_reset(void); /* selftest: forget the latched switch and everything declared */
+
 /* GPU HiDPI .fbf glyph capture (GZServiceD+0x6E54) */
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);
 
