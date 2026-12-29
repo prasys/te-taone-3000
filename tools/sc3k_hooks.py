@@ -83,6 +83,8 @@ int sc3k_rewards_select(uint32_t catalog_va, uint32_t list_va);
 void sc3k_landmarks_feed(int site, uint32_t section_va, uint32_t callback_va, uint32_t context);
 void sc3k_landmarks_retype(void);
 int sc3k_landmarks_restamp(int site);
+void sc3k_water_after_load(uint32_t holder_va, uint32_t id);
+void sc3k_zoomkeep_after_zoom(uint32_t view_va);
 static inline uint32_t sc3k_gridb_clamp(uint32_t v, uint32_t dim) {
     return (int32_t)v > (int32_t)dim - 1 ? dim - 1u : v;
 }
@@ -422,9 +424,26 @@ def landmark_hooks():
     return hs
 
 
+def water_hooks():
+    """Water colours (sc3k_water.c): overwrite palettes 6..8 after SIMDIRT's stock load returns."""
+    m = 'SIMDIRT.DLL'
+    return [
+        ins('top', 'water.load.args', m, 0x16CCE,
+            'const uint32_t _sc3k_pal = ecx, _sc3k_pal_id = MEM32(esp + 4u);'),
+        ins('before', 'water.load.done', m, 0x1705A, 'sc3k_water_after_load(_sc3k_pal, _sc3k_pal_id);', 'ret 4'),
+    ]
+
+
+def zoomkeep_hooks():
+    """Zoom keep (sc3k_zoomkeep.c): the end of the city view's ZoomIn and ZoomOut, where esi is still the view."""
+    return [ins('before', 'zoomkeep.%x' % r, 'SIMSPR.DLL', r, 'sc3k_zoomkeep_after_zoom(esi);',
+                'mov ecx, dword ptr [ebp - 0xc]')
+            for r in (0x42F17, 0x430B4)]
+
+
 def all_hooks():
     return dirt_hooks() + city_hooks() + simrun_hooks() + spr_hooks() + misc_hooks() + trains_hooks() + rewards_hooks() \
-        + landmark_hooks()
+        + landmark_hooks() + water_hooks() + zoomkeep_hooks()
 
 
 class HookError(Exception):

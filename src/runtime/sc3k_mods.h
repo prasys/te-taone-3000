@@ -104,9 +104,15 @@ void sc3k_landmarks_reset(void); /* selftest: forget the latched switch and ever
 
 /* Water colours (sc3k_water.c): 0 original, 1 deep ocean, 2 clear blue, 3 river teal. Setter safe from any thread. */
 void sc3k_water_set(int look);
+/* Game thread only. poll applies a changed look to a running game; call it from the message pump. */
+void sc3k_water_poll(void);
+void sc3k_water_after_load(uint32_t holder_va, uint32_t id);
+/* RGB565 rows 0..255 of palette `id` (6..8) for `look` (1..3); 0 when either is out of range. */
+int sc3k_water_ramp(int look, unsigned id, uint16_t out[256]);
 
 /* Keep the armed tool's cursor and preview after a zoom (sc3k_zoomkeep.c). Setter safe from any thread. */
 void sc3k_zoomkeep_set(int enabled);
+void sc3k_zoomkeep_after_zoom(uint32_t view_va);
 
 /* Forced spans (sc3k_forcespan.c): a sticky tool mode, never saved. Safe from any thread. */
 enum { SC3K_SPAN_OFF, SC3K_SPAN_TUNNEL, SC3K_SPAN_BRIDGE };

@@ -603,6 +603,7 @@ static void flush_guest_input(void) {
 static void pump_hook(void) {
     drain_input(1);
     sc3k_autosave_pump();
+    sc3k_water_poll();
 }
 
 static recomp_func_t orig_GetKeyState, orig_GetAsyncKeyState, orig_GetCursorPos;
