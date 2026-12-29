@@ -49,7 +49,7 @@ The installer app carries its own cmake, ninja, innoextract, SDL3 and Python whe
 ### Before you play
 
 - **⌘ Return** — Fullscreen
-- **⌘ ,** — Settings: resolution, scaling, text, camera, autosave, speed keys and simulation options
+- **⌘ ,** — Settings: resolution, scaling, text, camera, water colour, game language, autosave, speed keys and simulation options
 - **⌘ T** — Take a photo of the game, saved in your Pictures folder
 - **Te Tāone 3000 → About Te Tāone 3000** — the version you are running, credits and licence
 - **P** — Pause or resume
@@ -131,9 +131,13 @@ The game plays as it always did, with a few extra keys.
 | Game speed       | `1` Turtle, `2` Llama, `3` Cheetah, `4` African Swallow               |
 | Settings         | `Cmd`+`,`                                                             |
 | Take a photo     | `Cmd`+`T`                                                             |
+| Force tunnel     | `Cmd`+`Shift`+`U` or **Build → Force Tunnel**                          |
+| Force bridge     | `Cmd`+`Shift`+`B` or **Build → Force Bridge**                          |
 
 
 While you're typing in a text box, the camera keys and `P` and `1` to `4` leave you alone, so naming a city works as normal.
+
+The **Build** menu has **Force Tunnel** and **Force Bridge**. With one ticked, a road or rail drag builds a tunnel or bridge where the game normally wouldn't. They cancel each other out, and choosing the ticked one again turns it off. This is a tool mode rather than a setting: it is never saved and starts off each time you open the game.
 
 Autosave is on by default. Every 10 minutes the game saves a copy of your city next to the original as `<city> (auto 1).sc3`, with older copies moving down to `(auto 2)` and `(auto 3)`. Your own city file is never overwritten. To go back to an autosave, open it with Load City like any other city. You can change how often it saves, or turn it off, on the Game tab in Settings.
 
@@ -199,7 +203,7 @@ Smooth ticker makes the news ticker scroll smoothly, and Fullscreen (⌘↩) put
 
 ### Camera
 
-Modern camera turns on the `WASD`, `Q`/`E`, middle-drag and smooth zoom controls from the table above. Scroll speed, Drag divisor, Drag dead zone and Overscroll control how fast and how far the camera moves. Edge slide lets the camera slide along the edge of the map. With Arrow keys keep scrolling while dragging, you can use the keys and the mouse together.
+Modern camera turns on the `WASD`, `Q`/`E`, middle-drag and smooth zoom controls from the table above. Scroll speed, Drag divisor, Drag dead zone and Overscroll control how fast and how far the camera moves. Edge slide lets the camera slide along the edge of the map. With Arrow keys keep scrolling while dragging, you can use the keys and the mouse together. Keep the tool preview after zooming keeps the tool's cursor and preview showing after you zoom in or out.
 
 ### City & Sim
 
@@ -208,6 +212,8 @@ Big Cities and Map size let you start larger maps, 512 to 1024 tiles wide, where
 Keep simulating while scrolling keeps the city running while you move the camera. Sim clock sets how often the simulation clock ticks, and 0 means the stock timing. Siren threshold fix and Land value wrap fix repair two old bugs, one with emergency sirens and one where land value wrapped around. No building churn stops buildings being abandoned and rebuilt over and over.
 
 Keep simulation running under Budget and Preferences stops the city pausing while those windows are open. The Query window still pauses it.
+
+Water colour changes how the water looks: Original, Deep ocean, Clear blue or River teal. It changes straight away and doesn't affect your cities.
 
 "Modern trains from" replaces the steam trains with electric and newer freight trains once your city reaches that year (1960 by default). Untick it to keep steam.
 
@@ -228,6 +234,8 @@ Sprite loader budget and Sprite loader sleep (µs) decide how quickly buildings 
 ### Game
 
 P pauses; 1–4 set speed (Turtle, Llama, Cheetah, African Swallow) turns the pause and speed keys on or off. Untick it to hand those keys back to the game.
+
+Game language lets you play the game in another language. Automatic is the default and means English. The list only shows the languages whose text files are present, and the change takes effect next time the game starts.
 
 Autosave can run every 5, 10, 15, 30 or 60 minutes, or be Off. Ten minutes is the default. It uses the game's own Save, and it waits while a dialog is open, while you hold a mouse button or type, and for 20 seconds after a city loads. The game pauses for about a second while it writes. Autosave files kept sets how many copies to keep (3 by default), and the oldest one is replaced when a new one is written. Last autosave tells you what the most recent autosave did. Sync cities with iCloud Drive turns on the city sync described above, and City sync shows how it is going.
 

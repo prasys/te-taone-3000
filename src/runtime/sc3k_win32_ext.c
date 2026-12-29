@@ -927,13 +927,27 @@ static void seed_host_env(void) {
     hle_reg_set_string(0x80000002u, k_sc3u, "ScenarioCreator",
                        "C:\\SC3K\\Apps\\ScenarioCreator\\SimCity Scenario Creator 97.mde");
     hle_reg_set_string(0x80000002u, k_sc3u, "Country", "US");
-    hle_reg_set_dword(0x80000002u, k_sc3u, "Language", 0x00000409u);
 
     const char *user = sc3k_user_dir();
     if (user && user[0]) {
         static char reg_path[1024];
         snprintf(reg_path, sizeof reg_path, "%s/sc3k_registry.ini", user);
         hle_reg_load(reg_path);
+    }
+
+    /* The game writes the whole registry back, so an earlier choice would outlive a return to Automatic. */
+    hle_reg_set_dword(0x80000002u, k_sc3u, "Language", 0x00000409u);
+    sc3k_language_t lang = cfg ? cfg->language : SC3K_LANGUAGE_AUTO;
+    sc3k_language_t chosen = sc3k_config_effective_language(lang, sc3k_game_dir());
+    if (chosen != lang) {
+        const char *name = sc3k_config_language_name(lang);
+        const char *folder = sc3k_config_language_folder(lang);
+        fprintf(stderr, "[lang] %s is not installed (Apps/Res/Text/%s/SC3StringsApp.IXF); falling back to automatic\n",
+                name ? name : "unknown", folder ? folder : "?");
+    } else if (chosen != SC3K_LANGUAGE_AUTO) {
+        int number = sc3k_config_language_number(chosen);
+        hle_reg_set_dword(0x80000002u, k_sc3u, "Language", (uint32_t)number);
+        fprintf(stderr, "[lang] %s -> registry Language %d\n", sc3k_config_language_name(chosen), number);
     }
 }
 
