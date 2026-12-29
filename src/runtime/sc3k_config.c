@@ -257,6 +257,11 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->speed_keys = 1;
     cfg->autosave_minutes = 10;
     cfg->autosave_slots = 3;
+    cfg->modern_trains = 1;
+    cfg->modern_train_year = 1960;
+    cfg->rewards_show_locked = 1;
+    cfg->rewards_show_secret = 0;
+    cfg->landmark_effects = 0;
     cfg->cloud_sync = 0;
     cfg->cloud_dir[0] = 0;
     cfg->first_run_hint_shown = 0;
@@ -463,6 +468,20 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
             if (parse_int(v, 0, 1440, &i)) cfg->autosave_minutes = i;
         } else if (!strcasecmp(key, "autosave_slots")) {
             if (parse_int(v, 1, 9, &i)) cfg->autosave_slots = i;
+        } else if (!strcasecmp(key, "modern_trains")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->modern_trains = i;
+        } else if (!strcasecmp(key, "modern_train_year")) {
+            if (parse_int(v, 1900, 2200, &i)) cfg->modern_train_year = i;
+        } else if (!strcasecmp(key, "rewards_show_locked")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->rewards_show_locked = i;
+        } else if (!strcasecmp(key, "rewards_show_secret")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->rewards_show_secret = i;
+        } else if (!strcasecmp(key, "landmark_effects")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->landmark_effects = i;
         } else if (!strcasecmp(key, "cloud_sync")) {
             i = parse_bool(v);
             if (i >= 0) cfg->cloud_sync = i;
@@ -672,11 +691,13 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
                 cfg->sim_gentle_share, cfg->audio_enabled ? 1 : 0, (double)cfg->audio_volume, cfg->potato ? 1 : 0,
                 cfg->skip_intro ? 1 : 0, cfg->headless ? 1 : 0, cfg->perf_hud ? 1 : 0, cfg->permissive ? 1 : 0,
                 cfg->dump_frames, cfg->dump_dir) < 0;
-    if (fprintf(
-            f,
-            "\n[game]\nspeed_keys = %d\nautosave_minutes = %d\nautosave_slots = %d\ncloud_sync = %d\ncloud_dir = %s\n",
-            cfg->speed_keys ? 1 : 0, cfg->autosave_minutes, cfg->autosave_slots, cfg->cloud_sync ? 1 : 0,
-            cfg->cloud_dir) < 0)
+    if (fprintf(f,
+                "\n[game]\nspeed_keys = %d\nautosave_minutes = %d\nautosave_slots = %d\n"
+                "modern_trains = %d\nmodern_train_year = %d\nrewards_show_locked = %d\nrewards_show_secret = %d\n"
+                "landmark_effects = %d\ncloud_sync = %d\ncloud_dir = %s\n",
+                cfg->speed_keys ? 1 : 0, cfg->autosave_minutes, cfg->autosave_slots, cfg->modern_trains ? 1 : 0,
+                cfg->modern_train_year, cfg->rewards_show_locked ? 1 : 0, cfg->rewards_show_secret ? 1 : 0,
+                cfg->landmark_effects ? 1 : 0, cfg->cloud_sync ? 1 : 0, cfg->cloud_dir) < 0)
         bad = 1;
     if (fprintf(f, "\n[ui]\nfirst_run_hint_shown = %d\n", cfg->first_run_hint_shown ? 1 : 0) < 0) bad = 1;
     if (fprintf(f, "\n[updates]\ncheck = %d\nlast_check = %lld\nskipped_version = %s\n", cfg->update_check ? 1 : 0,
@@ -748,6 +769,11 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         {"SC3K_SPEED_KEYS", SEC_GAME, "speed_keys"},
         {"SC3K_AUTOSAVE_MINUTES", SEC_GAME, "autosave_minutes"},
         {"SC3K_AUTOSAVE_SLOTS", SEC_GAME, "autosave_slots"},
+        {"SC3K_MODERN_TRAINS", SEC_GAME, "modern_trains"},
+        {"SC3K_MODERN_TRAIN_YEAR", SEC_GAME, "modern_train_year"},
+        {"SC3K_REWARDS_LOCKED", SEC_GAME, "rewards_show_locked"},
+        {"SC3K_REWARDS_SECRET", SEC_GAME, "rewards_show_secret"},
+        {"SC3K_LANDMARK_EFFECTS", SEC_GAME, "landmark_effects"},
         {"SC3K_UPDATE_CHECK", SEC_UPDATES, "check"},
         {"SC3K_CLOUD_SYNC", SEC_GAME, "cloud_sync"},
         {"SC3K_CLOUD_DIR", SEC_GAME, "cloud_dir"},

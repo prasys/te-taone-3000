@@ -2,6 +2,8 @@
 
 Port status (2026-11-29): Batch A1 sprite loader tuning, HWYSPEED, NOPAUSE, and the SPR_IMGREF/NULLIMG guards are implemented as native post-lift hooks. RCZERO is still deferred because the reference discovers multiple release bodies dynamically and the full body-to-shard mapping was not completed. Automated gates and the 100-rotation Berlin smoke passed; comparative before/after loader captures and the Budget/date NOPAUSE check remain incomplete. Source of the mod list: `work/refs/sc3kre` (`nanofives/sc3kre`, MIT), HEAD `061bf69`, release `sc3mods-2026-11-27b`.
 
+Port status (2026-12-29): reviewed upstream from `061bf69` to `742a54f3` (428 commits). Ported: MODTRAIN with its sound fix, REWLOCK, LMBUFF (default off) and the uninitialised disaster-layer field. Next candidates: WATERSEL, LANGANY, ZOOMKEEP, GHOSTPLACE, CAPHINT/WATERHINT/WPREVIEW, FORCETUNNEL, FORCEBRIDGE and BRIDGEPICK/PRICE; later: undo, LMLOCK, LMSEL, LOTBIG, NETSYNC, ROADOVER, STYLESETS, TREEMIX. Skipped: multiplayer.
+
 How to read addresses: sc3kre writes every DLL address as `0x1000xxxx` (each GZCOM DLL links at `0x10000000`), so **RVA = address - `0x10000000`** and our dense VA is **`dense_layout.json[module] + RVA`**. `SC3U.exe` addresses are real VAs and its base (`0x00400000`) is unchanged. Example: `SIMRCI 0x10029503` is `SIMRCI.DLL+0x29503` is `0x00B29503`.
 
 ## 0. Findings that change the plan

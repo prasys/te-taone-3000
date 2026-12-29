@@ -69,6 +69,11 @@ static void clear_env(void) {
         "SC3K_SIM_SANDBOX",
         "SC3K_SIM_GENTLE",
         "SC3K_SIM_GENTLE_SHARE",
+        "SC3K_MODERN_TRAINS",
+        "SC3K_MODERN_TRAIN_YEAR",
+        "SC3K_REWARDS_LOCKED",
+        "SC3K_REWARDS_SECRET",
+        "SC3K_LANDMARK_EFFECTS",
     };
     for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
         unsetenv(vars[i]);
@@ -633,6 +638,85 @@ static void check_game_settings(void) {
     rmdir(dir);
 }
 
+/* [game]: modern trains, reward visibility and landmark effects, through defaults, env, ini and range checks. */
+static void check_game_content(void) {
+    sc3k_config_t c;
+    clear_env();
+    sc3k_config_defaults(&c);
+    CHECK(c.modern_trains == 1 && c.modern_train_year == 1960, "default modern trains from 1960");
+    CHECK(c.rewards_show_locked == 1 && c.rewards_show_secret == 0,
+          "default locked rewards shown, secret rewards hidden");
+    CHECK(c.landmark_effects == 0, "default landmark effects off");
+
+    setenv("SC3K_MODERN_TRAINS", "0", 1);
+    setenv("SC3K_MODERN_TRAIN_YEAR", "1980", 1);
+    setenv("SC3K_REWARDS_LOCKED", "0", 1);
+    setenv("SC3K_REWARDS_SECRET", "1", 1);
+    setenv("SC3K_LANDMARK_EFFECTS", "1", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.modern_trains == 0 && c.modern_train_year == 1980, "modern trains environment settings");
+    CHECK(c.rewards_show_locked == 0 && c.rewards_show_secret == 1, "reward environment settings");
+    CHECK(c.landmark_effects == 1, "SC3K_LANDMARK_EFFECTS applied");
+
+    clear_env();
+    sc3k_config_defaults(&c);
+    setenv("SC3K_MODERN_TRAINS", "sometimes", 1);
+    setenv("SC3K_MODERN_TRAIN_YEAR", "1899", 1);
+    setenv("SC3K_REWARDS_LOCKED", "perhaps", 1);
+    setenv("SC3K_REWARDS_SECRET", "maybe", 1);
+    setenv("SC3K_LANDMARK_EFFECTS", "nope", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.modern_trains == 1 && c.modern_train_year == 1960, "invalid modern train environment keeps defaults");
+    CHECK(c.rewards_show_locked == 1 && c.rewards_show_secret == 0 && c.landmark_effects == 0,
+          "invalid reward and landmark environment keeps defaults");
+
+    clear_env();
+    sc3k_config_defaults(&c);
+    setenv("SC3K_MODERN_TRAIN_YEAR", "1900", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.modern_train_year == 1900, "modern train year lower bound accepted");
+    setenv("SC3K_MODERN_TRAIN_YEAR", "2200", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.modern_train_year == 2200, "modern train year upper bound accepted");
+    setenv("SC3K_MODERN_TRAIN_YEAR", "2201", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.modern_train_year == 2200, "out-of-range modern train year ignored");
+    clear_env();
+
+    char dir[] = "/tmp/sc3k_gamecontent_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp game content");
+    c.modern_trains = 0;
+    c.modern_train_year = 2005;
+    c.rewards_show_locked = 0;
+    c.rewards_show_secret = 1;
+    c.landmark_effects = 1;
+    CHECK(sc3k_config_save(&c, dir) == 0, "save game content settings");
+    sc3k_config_t loaded;
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load game content settings");
+    CHECK(loaded.modern_trains == 0 && loaded.modern_train_year == 2005, "round-trip modern trains");
+    CHECK(loaded.rewards_show_locked == 0 && loaded.rewards_show_secret == 1, "round-trip reward visibility");
+    CHECK(loaded.landmark_effects == 1, "round-trip landmark effects");
+
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, SC3K_CONFIG_FILE);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "write invalid game content ini");
+    if (f) {
+        fprintf(f, "[game]\nmodern_trains = maybe\nmodern_train_year = 2500\nrewards_show_locked = maybe\n"
+                   "rewards_show_secret = maybe\nlandmark_effects = maybe\n");
+        fclose(f);
+    }
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load invalid game content ini");
+    CHECK(loaded.modern_trains == 1 && loaded.modern_train_year == 1960 && loaded.rewards_show_locked == 1 &&
+              loaded.rewards_show_secret == 0 && loaded.landmark_effects == 0,
+          "invalid game content ini values ignored");
+    unlink(path);
+    rmdir(dir);
+    clear_env();
+}
+
 static void check_photo(void) {
     clear_env();
     sc3k_config_t c;
@@ -827,6 +911,7 @@ static void check_resolution(void) {
 int main(void) {
     clear_env();
     check_game_settings();
+    check_game_content();
     check_defaults();
     check_presets();
     check_names();

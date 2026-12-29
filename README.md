@@ -209,6 +209,12 @@ Keep simulating while scrolling keeps the city running while you move the camera
 
 Keep simulation running under Budget and Preferences stops the city pausing while those windows are open. The Query window still pauses it.
 
+"Modern trains from" replaces the steam trains with electric and newer freight trains once your city reaches that year (1960 by default). Untick it to keep steam.
+
+"Show locked rewards and what they need" adds the rewards you can't build yet to the Rewards & Opportunities window, in grey, with what each one is waiting for. Secret rewards stay hidden unless you set `rewards_show_secret = 1` in the settings file.
+
+"Landmarks affect the city around them" lets landmarks change land value, crime, pollution and demand nearby. It's off by default because it changes the balance of cities you already have, and it needs a restart.
+
 ### Simulation
 
 Sandbox stops occupied residential, commercial and industrial buildings from being abandoned, and it keeps farms too. It can leave industrial demand stuck negative, which is why it's off by default.

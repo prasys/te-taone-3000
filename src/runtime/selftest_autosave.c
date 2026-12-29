@@ -97,7 +97,7 @@ static uint32_t g_clsid, g_lock_at_exec, g_posts, g_post_id, g_post_arg;
 static int g_exec_ok = 1, g_copies, g_frees, g_cmd_releases, g_var_refs, g_execs;
 static char g_var_path[512], g_content[64] = "v1";
 static uint32_t g_wm, g_menu, g_var_uint, g_var_bool = 99u, g_modal_at_load, g_menu_end_code, g_menu_end_this;
-static int g_loads, g_menu_ends, g_tip;
+static int g_loads, g_menu_ends, g_tip, g_heartbeat_holds;
 
 static uint32_t galloc(uint32_t n) {
     void *p = hle_alloc(n);
@@ -210,8 +210,14 @@ static void f_var_setbool(void) {
 static void f_wm(void) {
     RET(g_wm, 0);
 }
-/* Like the game: the menu's loop ends and ActivateMainMenu clears its pointer. */
+/* Like the game: every modal loop that ends releases the open city, whose own count stops at 0 while the
+ * animation heartbeat's does not; then ActivateMainMenu clears its pointer. */
 static void f_menu_end(void) {
+    const uint32_t city = MEM32(MEM32(APP_PTR) + 0x48u);
+    if (city) {
+        g_heartbeat_holds--;
+        if (MEM32(city + 0x144u)) MEM32(city + 0x144u)--;
+    }
     g_menu_ends++, g_menu_end_this = g_ecx, g_menu_end_code = A32(0);
     MEM32(MAIN_MENU_PTR) = 0u, MEM32(g_wm + 0x194u) = 0u, MEM32(g_wm + 0x30u) = 0u;
     RET(1, 1);
@@ -223,11 +229,11 @@ static void f_res_flag(void) {
     RET(g_flag, 0);
 }
 static void f_city_lock(void) {
-    MEM32(g_ecx + 0x144u)++;
+    MEM32(g_ecx + 0x144u)++, g_heartbeat_holds++;
     RETV(0);
 }
 static void f_city_unlock(void) {
-    MEM32(g_ecx + 0x144u)--;
+    MEM32(g_ecx + 0x144u)--, g_heartbeat_holds--;
     RETV(0);
 }
 static void f_city_getname(void) {
@@ -611,6 +617,7 @@ static void test_open_city(sc3k_config_t *cfg) {
           "as a saved city, no file dialog, path %s", g_var_path);
     CHECK(g_menu_ends == 1 && g_menu_end_this == g_menu && g_menu_end_code == 0x712BF5BDu,
           "then closes the main menu with its own result");
+    CHECK(MEM32(g_city + 0x144u) == 0u && g_heartbeat_holds == 0, "the closing menu leaves the animation running");
     CHECK(g_var_refs == 0 && g_cmd_releases == releases + 1, "every object released");
     CHECK(sc3k_game_city_open(), "thread 0 is told a city is open");
     tick(5);
@@ -622,11 +629,12 @@ static void test_open_city(sc3k_config_t *cfg) {
     sc3k_game_open_city("Tipped.sc3", 0);
     tick(4);
     CHECK(g_loads == 2 && g_menu_ends == 1, "a startup tip over the new city keeps the menu's loop alive");
+    CHECK(MEM32(g_city + 0x144u) == 1u && g_heartbeat_holds == 1, "the city is held while the menu is still up");
     show_menu(1u, g_menu);
     tick(1);
     CHECK(g_menu_ends == 2 && g_menu_end_this == g_menu, "the menu is closed once the tip is dismissed");
     tick(3);
-    CHECK(g_menu_ends == 2, "and only once");
+    CHECK(g_menu_ends == 2 && MEM32(g_city + 0x144u) == 0u && g_heartbeat_holds == 0, "and only once");
     g_tip = 0;
 
     set_city(0);

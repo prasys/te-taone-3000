@@ -107,11 +107,114 @@ static void f_vt78(void) {
     RETV(5);
 }
 
+static uint32_t g_city_year, g_date_calls;
+static void f_get_date(void) {
+    g_date_calls++;
+    MEM32(A32(0)) = 1u, MEM32(A32(1)) = 2u, MEM32(A32(2)) = g_city_year;
+    RETV(3);
+}
+
+/* ---- landmark effects: fakes at the real dense addresses ---- */
+#define VA_CB_TYPES 0x0040CB70u
+#define VA_CB_HIER 0x0040CC08u
+#define VA_APP_CACHE 0x0040632Eu
+#define VA_APP_GETTER 0x00849E7Eu
+#define VA_CB_POLL 0x009B564Au
+#define VA_IDS_GETTER 0x009FBEADu
+#define VA_CB_AURA 0x00A620A3u
+#define VA_CACHE_VT 0x00A4FB44u
+#define VA_CB_LAND 0x00B1C532u
+#define VA_CB_VALVE 0x00B2E4ADu
+#define VA_CB_CRIME 0x00B6689Eu
+#define VA_CACHE_OPEN 0x00DF0100u
+#define VA_IT_RELEASE 0x00DF0110u
+#define VA_IT_NEXT 0x00DF0120u
+#define VA_ATTRIB_KEY 0x00DF0130u
+#define VA_IDS_FIND 0x00DF0140u
+#define LM_MAX_ATTRIBS 12
+
+static struct {
+    int calls, bad, walked, released, opened;
+    uint32_t ctx, vtable;
+    uint64_t digest;
+    char first_key[16], first_value[80], last_value[80];
+    uint32_t app, ids, it, attribs[LM_MAX_ATTRIBS], deny_type;
+    int nattribs, next;
+} g_lm;
+
+static const char *lm_guest_str(uint32_t str) {
+    const uint32_t b = MEM32(str + 4u), e = MEM32(str + 8u);
+    if (MEM32(str) != g_lm.vtable || MEM32(str + 16u) || e < b || MEM32(str + 12u) != e + 1u || MEM8(e)) g_lm.bad++;
+    return (const char *)hle_ptr(b);
+}
+static void f_lm_row(void) {
+    char line[128];
+    const char *k = lm_guest_str(A32(0)), *v = lm_guest_str(A32(1));
+    if (A32(2) != g_lm.ctx) g_lm.bad++;
+    if (!g_lm.calls++)
+        snprintf(g_lm.first_key, sizeof g_lm.first_key, "%s", k),
+            snprintf(g_lm.first_value, sizeof g_lm.first_value, "%s", v);
+    snprintf(g_lm.last_value, sizeof g_lm.last_value, "%s", v);
+    snprintf(line, sizeof line, "%s=%s\n", k, v);
+    for (const char *p = line; *p; p++)
+        g_lm.digest = (g_lm.digest ^ (uint8_t)*p) * 0x100000001B3ull;
+    g_ecx = 0xDEADu, g_ebx = 0xDEADu; /* a callback may leave anything behind */
+    RETV(0);
+}
+static void f_lm_app(void) {
+    RET(g_lm.app, 0);
+}
+static void f_lm_cache(void) {
+    RET(MEM32(MEM32(g_ecx + 0xACu)), 0);
+}
+static void f_lm_ids_getter(void) {
+    RET(g_lm.ids, 0);
+}
+static void f_lm_open(void) {
+    g_lm.opened++, g_lm.next = 0;
+    RET(g_lm.it, 0);
+}
+static void f_lm_next(void) {
+    const uint32_t a = g_lm.next < g_lm.nattribs ? g_lm.attribs[g_lm.next++] : 0;
+    g_lm.walked += a != 0;
+    RET(a, 0);
+}
+static void f_lm_release(void) {
+    g_lm.released++;
+    RETV(0);
+}
+static void f_lm_key(void) {
+    RET(MEM32(g_ecx + 0x20u), 0);
+}
+static uint32_t lm_agent(uint32_t type) {
+    return 0x05000000u + type;
+}
+static void f_lm_find(void) {
+    RET(A32(0) == g_lm.deny_type ? 0u : lm_agent(A32(0)), 1);
+}
+
 const recomp_dispatch_entry_t recomp_dispatch_table[] = {
+    /* ascending: recomp_lookup searches it */
+    {VA_APP_CACHE, f_lm_cache},
+    {VA_CB_TYPES, f_lm_row},
+    {VA_CB_HIER, f_lm_row},
+    {0x007D52FDu, f_get_date},
+    {VA_APP_GETTER, f_lm_app},
+    {VA_CB_POLL, f_lm_row},
+    {VA_IDS_GETTER, f_lm_ids_getter},
+    {VA_CB_AURA, f_lm_row},
+    {VA_CB_LAND, f_lm_row},
+    {VA_CB_VALVE, f_lm_row},
+    {VA_CB_CRIME, f_lm_row},
     {VA_PICK, f_pick},
     {VA_LOCK, f_lock},
     {VA_UNLOCK, f_unlock},
     {VA_VT78, f_vt78},
+    {VA_CACHE_OPEN, f_lm_open},
+    {VA_IT_RELEASE, f_lm_release},
+    {VA_IT_NEXT, f_lm_next},
+    {VA_ATTRIB_KEY, f_lm_key},
+    {VA_IDS_FIND, f_lm_find},
 };
 const uint32_t recomp_dispatch_count = sizeof recomp_dispatch_table / sizeof *recomp_dispatch_table;
 
@@ -670,6 +773,153 @@ static void test_sim(sc3k_config_t *cfg) {
     cfg->big_city_enabled = 0;
     CHECK(sc3k_mod_largest_map_size() == 256u, "Big Cities off: 256");
     cfg->big_city_enabled = 1, cfg->big_city_size = 512;
+}
+
+/* ---- modern trains and the disaster-layer field ---- */
+
+/* The three redirected reads, in CreateATrain's order, as the hooked shard performs them. */
+static uint32_t train_pick(uint32_t attrib, uint32_t *count) {
+    const uint32_t last = sc3k_trains_types_last(MEM32(attrib + 0x24));
+    const uint32_t first = sc3k_trains_types_first(MEM32(attrib + 0x20));
+    *count = (last - first) / 0x34u;
+    return sc3k_trains_types_pick(MEM32(attrib + 0x20));
+}
+
+static int modern_for(uint32_t producer, uint32_t attrib) {
+    uint32_t n = 0;
+    sc3k_trains_begin(producer);
+    const int modern = train_pick(attrib, &n) != MEM32(attrib + 0x20);
+    sc3k_trains_end();
+    return modern;
+}
+
+/* A {first, last, end} list of a train type holds exactly these ids. */
+static int list_is(uint32_t vec, int n, const uint32_t *ids) {
+    const uint32_t first = MEM32(vec), last = MEM32(vec + 4);
+    if (last - first != 4u * (uint32_t)n || MEM32(vec + 8) != last) return 0;
+    for (int i = 0; i < n; i++)
+        if (MEM32(first + 4u * (uint32_t)i) != ids[i]) return 0;
+    return 1;
+}
+
+static void test_trains(void) {
+    section("modern trains: redirected type table, lead sound, malformed data");
+    if (!hle_vm_reserve(0x004F0000u, 0x20000u)) hle_fatal("selftest_mods: app pointer page not reservable");
+    const uint32_t app = galloc(0x4C), city = galloc(4), prod = galloc(0x28), attrib = galloc(0x30);
+    const uint32_t stock = galloc(4u * 0x34u), desc = galloc(0x40);
+    MEM32(0x004FA86Cu) = app, MEM32(app + 0x48) = city, MEM32(city) = 0x007E3260u;
+    MEM32(0x007E3260u + 0x1E4u) = 0x007D52FDu;
+    MEM32(prod + 4) = attrib;
+    MEM32(attrib + 0x20) = stock, MEM32(attrib + 0x24) = stock + 4u * 0x34u, MEM32(attrib + 0x28) = stock + 4u * 0x34u;
+    for (uint32_t t = 0; t < 4u; t++)
+        MEM32(stock + t * 0x34u) = 59u;
+    MEM32(desc + 0x30) = 169u;
+    g_esp = galloc(0x1000) + 0xF00u;
+    g_city_year = 2000u;
+
+    sc3k_trains_set(0, 0);
+    CHECK(!modern_for(prod, attrib) && g_date_calls == 0u, "off: stock, no guest call");
+    sc3k_trains_begin(prod);
+    sc3k_trains_vehicle_init(0x12340000u, desc);
+    sc3k_trains_end();
+    CHECK(sc3k_trains_sound(0x12340000u, 169u) == 169u, "off: subway sound stays 169");
+
+    sc3k_trains_set(1, 1960);
+    uint32_t attr_before[12], n = 0;
+    memcpy(attr_before, hle_ptr(attrib), sizeof attr_before);
+    const uint32_t sp = g_esp;
+    sc3k_trains_begin(prod);
+    const uint32_t table = train_pick(attrib, &n);
+    CHECK(table != stock && n == 4u && g_esp == sp, "year 2000: four modern types, guest esp kept");
+    static const uint32_t emu[] = {92}, frc1[] = {68, 91, 58}, frb1[] = {63, 64}, frc2[] = {68, 58, 91};
+    for (uint32_t t = 0; t < 4u; t++)
+        CHECK(MEM32(table + t * 0x34u) == 89u, "type %u is led by 89", t);
+    for (uint32_t t = 0; t < 2u; t++) {
+        const uint32_t e = table + t * 0x34u;
+        CHECK(list_is(e + 4, 1, emu) && list_is(e + 0x10, 1, emu) && !MEM32(e + 0x1C) && !MEM32(e + 0x28),
+              "type %u is a multiple unit", t);
+    }
+    CHECK(!MEM32(table + 2 * 0x34 + 4) && list_is(table + 2 * 0x34 + 0x10, 2, frb1) &&
+              list_is(table + 2 * 0x34 + 0x1C, 3, frc1) && !MEM32(table + 2 * 0x34 + 0x28),
+          "freight with vans, no tender or caboose");
+    CHECK(!MEM32(table + 3 * 0x34 + 4) && !MEM32(table + 3 * 0x34 + 0x10) &&
+              list_is(table + 3 * 0x34 + 0x1C, 3, frc2) && !MEM32(table + 3 * 0x34 + 0x28),
+          "open freight");
+    CHECK(!memcmp(attr_before, hle_ptr(attrib), sizeof attr_before), "the producer attrib is never written");
+
+    const uint32_t lead = 0x12340000u, car = 0x12340200u;
+    sc3k_trains_vehicle_init(lead, desc);
+    sc3k_trains_vehicle_init(car, desc);
+    sc3k_trains_end();
+    CHECK(sc3k_trains_sound(lead, 169u) == 150u, "modern lead sounds like a train");
+    CHECK(sc3k_trains_sound(car, 169u) == 169u, "trailing unit stays silent");
+    CHECK(sc3k_trains_sound(lead, 150u) == 150u && sc3k_trains_sound(lead, 7u) == 7u, "other ids untouched");
+    n = 0;
+    CHECK(train_pick(attrib, &n) == stock && n == 4u, "outside CreateATrain the reads are stock");
+    sc3k_trains_set(0, 1960);
+    CHECK(sc3k_trains_sound(lead, 169u) == 150u && !modern_for(prod, attrib),
+          "live off: new trains stock, a running lead keeps one id");
+    sc3k_trains_vehicle_init(lead, desc);
+    CHECK(sc3k_trains_sound(lead, 169u) == 169u, "a reused address is retagged at init");
+    sc3k_trains_set(1, 1960);
+    sc3k_trains_begin(prod);
+    train_pick(attrib, &n);
+    sc3k_trains_vehicle_init(lead, desc);
+    sc3k_trains_end();
+    sc3k_trains_vehicle_shutdown(lead);
+    CHECK(sc3k_trains_sound(lead, 169u) == 169u, "shutdown forgets the lead");
+    /* A throw past CreateATrain skips sc3k_trains_end: the next call must start clean. */
+    sc3k_trains_begin(prod);
+    train_pick(attrib, &n);
+    sc3k_trains_begin(0u);
+    sc3k_trains_vehicle_init(car, desc);
+    CHECK(sc3k_trains_sound(car, 169u) == 169u && train_pick(attrib, &n) == stock, "unwound call leaves no state");
+
+    g_city_year = 1959u;
+    CHECK(!modern_for(prod, attrib), "before the cut-off: stock");
+    g_city_year = 1960u;
+    CHECK(modern_for(prod, attrib), "at the cut-off: modern");
+    sc3k_trains_set(1, 2050);
+    CHECK(!modern_for(prod, attrib), "a later cut-off applies live");
+    sc3k_trains_set(1, 0);
+    CHECK(modern_for(prod, attrib), "year 0 means 1960");
+
+    MEM32(stock + 0x34u) = 89u;
+    CHECK(!modern_for(prod, attrib), "subway or mixed producer: stock");
+    MEM32(stock + 0x34u) = 59u;
+    MEM32(attrib + 0x24) = stock + 0x35u;
+    CHECK(!modern_for(prod, attrib), "ragged vector: stock");
+    MEM32(attrib + 0x24) = stock;
+    CHECK(!modern_for(prod, attrib), "empty vector: stock");
+    MEM32(attrib + 0x24) = stock + 65u * 0x34u;
+    CHECK(!modern_for(prod, attrib), "oversized vector: stock");
+    MEM32(attrib + 0x24) = stock + 4u * 0x34u;
+    MEM32(prod + 4) = 0xF0000000u;
+    CHECK(!modern_for(prod, attrib), "unmapped attrib: stock");
+    MEM32(prod + 4) = attrib;
+    MEM32(city) = 0x007E3264u;
+    CHECK(!modern_for(prod, attrib), "unknown city vtable: stock");
+    MEM32(city) = 0x007E3260u;
+    MEM32(app + 0x48) = 0u;
+    CHECK(!modern_for(prod, attrib), "no city: stock");
+    MEM32(app + 0x48) = city;
+    MEM32(0x004FA86Cu) = 0xF0000000u;
+    CHECK(!modern_for(prod, attrib), "unmapped app: stock");
+    MEM32(0x004FA86Cu) = app;
+    sc3k_trains_begin(prod);
+    train_pick(attrib, &n);
+    sc3k_trains_vehicle_init(car, 0xF0000000u);
+    sc3k_trains_end();
+    CHECK(sc3k_trains_sound(car, 169u) == 169u, "unmapped descriptor: not tagged");
+    sc3k_trains_set(0, 0);
+
+    const uint32_t layer = galloc(0xC0);
+    MEM32(layer + 0xB4) = 0x11u, MEM32(layer + 0xB8) = 0xDEADBEEFu, MEM32(layer + 0xBC) = 0x22u;
+    sc3k_mod_disaster_layer_init(layer);
+    CHECK(MEM32(layer + 0xB8) == 0u && MEM32(layer + 0xB4) == 0x11u && MEM32(layer + 0xBC) == 0x22u,
+          "disaster layer +0xb8 zeroed, neighbours kept");
+    sc3k_mod_disaster_layer_init(0u);
+    sc3k_mod_disaster_layer_init(0xF0000000u);
 }
 
 /* ---- edit focus ---- */
@@ -1281,6 +1531,197 @@ static void test_focus_loss(void) {
     pump();
 }
 
+/* ---- landmark effects ---- */
+
+static const struct {
+    uint32_t callback, vtable;
+    int rows;
+    uint64_t digest; /* FNV-1a of "type=value\n" over upstream lmbuff_pack.py's rows for that file */
+} k_lm_site[SC3K_LM_SITES] = {
+    {VA_CB_TYPES, 0x004CF4C4u, 45, 0},
+    {VA_CB_HIER, 0x004CF4C4u, 45, 0},
+    {VA_CB_LAND, 0x00B4B140u, 45, 0xBEEC52CC9036EFE5ull},
+    {VA_CB_AURA, 0x00A9C434u, 40, 0x85DC47D2424A2B34ull},
+    {VA_CB_CRIME, 0x00B7E140u, 20, 0x34F8FF0F6E6B22E6ull},
+    {VA_CB_POLL, 0x009CB130u, 5, 0xFF5B7CA8CECAA6FEull},
+    {VA_CB_VALVE, 0x00B4B140u, 40, 0x3E4339D2D0AF7824ull},
+};
+
+static uint32_t g_lm_section;
+
+static void lm_feed(int site, uint32_t callback, uint32_t vtable) {
+    memset(&g_lm.calls, 0, sizeof g_lm.calls);
+    g_lm.bad = 0, g_lm.digest = 0xCBF29CE484222325ull;
+    g_lm.ctx = 0x00B58720u + (uint32_t)site, g_lm.vtable = k_lm_site[site].vtable;
+    MEM32(g_lm_section) = vtable;
+    mach_enter();
+    const uint32_t sp = g_esp, ecx = g_ecx, ebx = g_ebx;
+    sc3k_landmarks_feed(site, g_lm_section, callback, g_lm.ctx);
+    CHECK(g_esp == sp && g_ecx == ecx && g_ebx == ebx, "site %d leaves the guest registers alone", site);
+    mach_leave();
+}
+
+static void lm_feed_all(void) {
+    for (int i = 0; i < SC3K_LM_SITES; i++)
+        lm_feed(i, k_lm_site[i].callback, k_lm_site[i].vtable);
+}
+
+static void lm_retype(void) {
+    mach_enter();
+    sc3k_landmarks_retype();
+    mach_leave();
+}
+
+static uint32_t lm_attrib(uint32_t vt, uint32_t type, uint32_t group, uint32_t instance) {
+    const uint32_t a = galloc(0x40), key = galloc(12);
+    MEM32(a) = vt, MEM32(a + 8u) = type, MEM32(a + 0x20u) = key, MEM32(a + 0x30u) = lm_agent(type);
+    MEM32(key) = 0x207EDC0Eu, MEM32(key + 4u) = group, MEM32(key + 8u) = instance;
+    g_lm.attribs[g_lm.nattribs++] = a;
+    return a;
+}
+
+static int lm_is(uint32_t a, uint32_t type) {
+    return MEM32(a + 8u) == type && MEM32(a + 0x30u) == lm_agent(type);
+}
+
+static void test_landmarks(void) {
+    section("landmark effects: off by default, nothing fed, nothing replayed");
+    g_lm_section = galloc(0x14);
+    g_lm.app = galloc(0xB0);
+    const uint32_t app_vt = galloc(0x80), holder = galloc(4), cache = galloc(0x40);
+    const uint32_t ids = galloc(4), ids_vt = galloc(0x20), it = galloc(4), it_vt = galloc(0x20);
+    const uint32_t plain = galloc(0x60), thunked = galloc(0x60), odd = galloc(0x60), code = galloc(0x20);
+    g_lm.ids = ids, g_lm.it = it;
+    MEM32(g_lm.app) = app_vt, MEM32(app_vt + 0x44u) = VA_APP_CACHE;
+    MEM32(g_lm.app + 0xACu) = holder, MEM32(holder) = cache;
+    MEM32(VA_APP_GETTER) = 0xC3u, MEM32(VA_IDS_GETTER) = 0xC3u;
+    MEM32(VA_CACHE_VT + 0x2Cu) = VA_CACHE_OPEN, MEM32(cache) = VA_CACHE_VT;
+    MEM32(ids) = ids_vt, MEM32(ids_vt + 0x1Cu) = VA_IDS_FIND;
+    MEM32(it) = it_vt, MEM32(it_vt + 0x8u) = VA_IT_RELEASE, MEM32(it_vt + 0x10u) = VA_IT_NEXT;
+    MEM32(code) = 0xC308418Bu; /* mov eax, [ecx+8]; ret */
+    MEM8(code + 8u) = 0xE9u, MEM32(code + 9u) = code - (code + 13u);
+    MEM32(code + 16u) = 0xC30C418Bu; /* a getter of some other field */
+    const uint32_t vts[3] = {plain, thunked, odd}, getters[3] = {code, code + 8u, code + 16u};
+    for (int i = 0; i < 3; i++)
+        MEM32(vts[i] + 0x14u) = VA_ATTRIB_KEY, MEM32(vts[i] + 0x50u) = getters[i];
+
+    /* 0x57E/9580 is the table's venue of size 3 (18193), 0x57E/9500 government size 4 (18124) */
+    const uint32_t venue = lm_attrib(plain, 18002u, 0x57Eu, 9580u);
+    const uint32_t hall = lm_attrib(thunked, 18044u, 0x57Eu, 9500u);
+    const uint32_t imported = lm_attrib(plain, 18000u, 0x12345678u, 9580u);
+    const uint32_t house = lm_attrib(plain, 4100u, 0x57Eu, 9501u);
+    const uint32_t strange = lm_attrib(odd, 18000u, 0x57Eu, 9502u);
+    const uint32_t unbound = lm_attrib(plain, 18000u, 0x57Eu, 9507u);
+    MEM32(unbound + 0x30u) = 0x1234u;
+    g_lm.attribs[g_lm.nattribs++] = 0x10u; /* not an object */
+    const uint32_t vec = galloc(4 * 0x1C);
+    const struct {
+        uint32_t group, instance, type;
+    } ents[4] = {
+        {0x57Eu, 9580u, 18002u}, {0x12345678u, 9580u, 18000u}, {0x57Eu, 9507u, 18000u}, {0x57Eu, 9500u, 18044u}};
+    for (uint32_t i = 0; i < 4u; i++) {
+        const uint32_t p = vec + i * 0x1Cu;
+        MEM32(p) = 0x207EDC0Eu, MEM32(p + 4u) = ents[i].group, MEM32(p + 8u) = ents[i].instance;
+        MEM32(p + 0xCu) = ents[i].type;
+    }
+    MEM32(cache + 0x28u) = vec, MEM32(cache + 0x2Cu) = vec + 4u * 0x1Cu;
+
+    sc3k_landmarks_reset();
+    for (int i = 0; i < SC3K_LM_SITES; i++) {
+        lm_feed(i, k_lm_site[i].callback, k_lm_site[i].vtable);
+        CHECK(!g_lm.calls && !sc3k_landmarks_restamp(i), "off: site %d feeds %d rows", i, g_lm.calls);
+    }
+    lm_retype();
+    CHECK(!g_lm.opened && lm_is(venue, 18002u) && MEM32(vec + 0xCu) == 18002u, "off: exemplars untouched");
+    sc3k_landmarks_set(1);
+    lm_feed(SC3K_LM_TYPES, VA_CB_TYPES, 0x004CF4C4u);
+    lm_retype();
+    CHECK(!g_lm.calls && !g_lm.opened, "switching on mid-run waits for the next start");
+
+    section("landmark effects: 45 types, upstream's 150 rows");
+    sc3k_landmarks_reset();
+    for (int i = 0; i < SC3K_LM_SITES; i++) {
+        lm_feed(i, k_lm_site[i].callback, k_lm_site[i].vtable);
+        CHECK(g_lm.calls == k_lm_site[i].rows && !g_lm.bad, "site %d: %d rows, %d bad", i, g_lm.calls, g_lm.bad);
+        CHECK(!k_lm_site[i].digest || g_lm.digest == k_lm_site[i].digest, "site %d rows %s=%s .. %s", i, g_lm.first_key,
+              g_lm.first_value, g_lm.last_value);
+        if (i == SC3K_LM_TYPES)
+            CHECK(!strcmp(g_lm.first_key, "18111") &&
+                      !strcmp(g_lm.first_value, "lmbuff18111:0x2026960B,0x41F56C4C,0x41F8379B"),
+                  "declared %s=%s", g_lm.first_key, g_lm.first_value);
+        if (i == SC3K_LM_HIERARCHY) CHECK(!strcmp(g_lm.last_value, "18000"), "parent %s", g_lm.last_value);
+    }
+    for (int i = 0; i < SC3K_LM_SITES; i++)
+        CHECK(sc3k_landmarks_restamp(i) == (i == SC3K_LM_CRIME || i == SC3K_LM_POLLUTION), "restamp %d", i);
+    CHECK(!sc3k_landmarks_restamp(-1) && !sc3k_landmarks_restamp(SC3K_LM_SITES), "restamp out of range");
+    sc3k_landmarks_set(0);
+    CHECK(sc3k_landmarks_restamp(SC3K_LM_CRIME), "switching off mid-run waits for the next start");
+
+    section("landmark effects: retype table landmarks only, type and agent type together");
+    lm_retype();
+    CHECK(g_lm.walked == 7 && g_lm.opened == 1 && g_lm.released == 1, "walk %d open %d release %d", g_lm.walked,
+          g_lm.opened, g_lm.released);
+    CHECK(lm_is(venue, 18193u) && lm_is(hall, 18124u), "types %u %u", MEM32(venue + 8u), MEM32(hall + 8u));
+    CHECK(lm_is(imported, 18000u) && lm_is(house, 4100u) && lm_is(strange, 18000u), "stock exemplars kept");
+    CHECK(MEM32(unbound + 8u) == 18000u && MEM32(unbound + 0x30u) == 0x1234u, "unexpected agent pointer: kept");
+    CHECK(MEM32(vec + 0xCu) == 18193u && MEM32(vec + 0x28u) == 18000u && MEM32(vec + 0x44u) == 18000u &&
+              MEM32(vec + 0x60u) == 18124u,
+          "cache entries follow the retyped exemplars only");
+    MEM32(vec + 0xCu) = 18002u;
+    lm_retype();
+    CHECK(lm_is(venue, 18193u) && MEM32(vec + 0xCu) == 18193u, "a second city load changes nothing but stale entries");
+
+    section("landmark effects: unexpected guest data stays stock");
+    MEM32(venue + 8u) = 18002u, MEM32(venue + 0x30u) = lm_agent(18002u), MEM32(vec + 0xCu) = 18002u;
+    MEM32(cache + 0x2Cu) = vec - 0x1Cu;
+    lm_retype();
+    CHECK(lm_is(venue, 18193u) && MEM32(vec + 0xCu) == 18002u, "reversed entry list skipped");
+    MEM32(cache + 0x2Cu) = vec + 0x1Du;
+    lm_retype();
+    CHECK(MEM32(vec + 0xCu) == 18002u, "ragged entry list skipped");
+    MEM32(cache + 0x2Cu) = 0xFFFFFFFCu;
+    lm_retype();
+    CHECK(MEM32(vec + 0xCu) == 18002u, "runaway entry list skipped");
+    MEM32(venue + 8u) = 18002u, MEM32(venue + 0x30u) = lm_agent(18002u);
+    g_lm.deny_type = 18193u;
+    lm_retype();
+    CHECK(lm_is(venue, 18002u), "no agent type object for the new type: kept");
+    g_lm.deny_type = 0;
+    const int opened = g_lm.opened;
+    MEM32(cache) = VA_CACHE_VT + 4u;
+    lm_retype();
+    MEM32(cache) = VA_CACHE_VT, MEM32(g_lm.app + 0xACu) = 0;
+    lm_retype();
+    MEM32(g_lm.app + 0xACu) = holder, MEM32(app_vt + 0x44u) = VA_APP_CACHE + 1u;
+    lm_retype();
+    MEM32(app_vt + 0x44u) = VA_APP_CACHE;
+    CHECK(g_lm.opened == opened && lm_is(venue, 18002u), "wrong cache, no game data, wrong app: no walk");
+
+    for (int bad = 0; bad < 3; bad++) {
+        sc3k_landmarks_reset();
+        sc3k_landmarks_set(1);
+        if (bad == 0)
+            lm_feed(SC3K_LM_TYPES, VA_CB_HIER, 0x004CF4C4u);
+        else
+            lm_feed(SC3K_LM_TYPES, VA_CB_TYPES, bad == 1 ? 0x004CF4C8u : 0x004CF4C4u);
+        CHECK(g_lm.calls == (bad == 2 ? 45 : 0), "bad call %d: %d rows", bad, g_lm.calls);
+        if (bad == 2) {
+            mach_enter();
+            sc3k_landmarks_feed(SC3K_LM_HIERARCHY, 0x10u, VA_CB_HIER, 0);
+            mach_leave();
+        }
+        lm_feed_all();
+        lm_retype();
+        CHECK(!sc3k_landmarks_restamp(SC3K_LM_CRIME) && g_lm.opened == opened && lm_is(venue, 18002u),
+              "declaration failed (%d): no rows, no retype, no replay", bad);
+    }
+    sc3k_landmarks_reset();
+    sc3k_landmarks_set(1);
+    lm_retype();
+    CHECK(g_lm.opened == opened, "nothing declared yet: no retype");
+    sc3k_landmarks_set(0);
+}
+
 int main(void) {
     sc3k_config_t *cfg = sc3k_config_global();
     cfg->gpu_glyphs = 1, cfg->modern_camera = 1, cfg->big_city_enabled = 1;
@@ -1310,10 +1751,12 @@ int main(void) {
     test_sprjournal(cfg);
     test_camera(cfg);
     test_sim(cfg);
+    test_trains();
     test_focus();
     test_glyphs();
     test_input(cfg);
     test_focus_loss();
+    test_landmarks();
     SDL_Quit();
     printf("selftest_mods: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
