@@ -436,6 +436,9 @@ static void check_open(void) {
     const uint32_t s = scratch_open(&esp);
     g_call_failed = 0;
     const int ok = run_load_command(path, s);
+    /* The menu took its hold before this city existed, yet releases it on the city when it closes. */
+    const uint32_t loaded = menu ? current_city() : 0;
+    if (loaded) vcall(loaded, 0x21Cu, 0, NULL);
     g_esp = esp;
     if (ok) g_menu_done = menu;
     close_loaded_menu();
