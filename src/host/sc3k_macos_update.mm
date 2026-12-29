@@ -20,6 +20,7 @@ namespace {
 constexpr NSTimeInterval kRequestTimeout = 10, kFeedTimeout = 15, kDownloadTimeout = 600;
 constexpr int64_t kMaxInstallerBytes = 256ll << 20;
 constexpr int kMaxCopies = 99;
+constexpr double kStartDelay = 4, kAskRetry = 2;
 
 /* Main thread only: one check or download at a time. */
 bool g_busy = false;
@@ -439,20 +440,73 @@ void check(bool manual) {
     });
 }
 
+bool sheet_open() {
+    for (NSWindow *window in NSApp.windows)
+        if (window.attachedSheet != nil) return true;
+    return NSApp.modalWindow != nil;
+}
+
+void after(double seconds, void (^block)(void)) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      @autoreleasepool {
+          block();
+      }
+    });
+}
+
+/* Waits its turn behind the quick-keys sheet. Saved as it appears, so quitting with it open is not asked again. */
+void ask_once() {
+    sc3k_config_t *cfg = sc3k_config_global();
+    if (cfg->update_asked || cfg->update_check) return;
+    if (sheet_open()) {
+        after(kAskRetry, ^{
+          ask_once();
+        });
+        return;
+    }
+    cfg->update_asked = 1;
+    save_config();
+    fprintf(stderr, "[update] asking about automatic checks\n");
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = @"Check for updates automatically?";
+    alert.informativeText = @"Once a day, when the game starts, it can ask GitHub whether a newer version is out. "
+                            @"It sends nothing about you or your cities, but like any web request it shows GitHub "
+                            @"your IP address. Nothing is ever installed for you.\n\n"
+                            @"You can change this in Settings → Game.";
+    /* No Return key: a press meant to skip the intro must not switch on network access. */
+    [alert addButtonWithTitle:@"Check Automatically"].keyEquivalent = @"";
+    [alert addButtonWithTitle:@"Don't Check"].keyEquivalent = @"";
+    present(alert, ^(NSModalResponse response) {
+      if (response != NSAlertFirstButtonReturn) return;
+      sc3k_config_global()->update_check = 1;
+      save_config();
+      sc3k_macos_ui_sync();
+      after(0, ^{
+        check(false);
+      });
+    });
+}
+
 } // namespace
 
 /* Opt-in and at most daily; headless and frame-dump runs never reach the network. */
 void sc3k_macos_update_start(void) {
     const sc3k_config_t *cfg = sc3k_config_global();
     if (!ui_available() || cfg->dump_frames[0] != '\0') return;
+    const char *env = getenv("SC3K_UPDATE_CHECK");
+    if (!cfg->update_check && !cfg->update_asked && !(env && *env) && running_version()) {
+        after(kStartDelay, ^{
+          ask_once();
+        });
+        return;
+    }
     if (!sc3k_update_due(cfg->update_check, cfg->update_last_check, (int64_t)time(nullptr))) {
         fprintf(stderr, "[update] no automatic check: %s\n", cfg->update_check ? "checked within a day" : "off");
         return;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      @autoreleasepool {
-          if (sc3k_config_global()->update_check) check(false);
-      }
+    after(kStartDelay, ^{
+      if (sc3k_config_global()->update_check) check(false);
     });
 }
 

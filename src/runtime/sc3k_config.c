@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -13,6 +14,15 @@
 static const char *const k_preset[] = {"custom", "potato", "balanced", "quality", NULL};
 static const char *const k_scale[] = {"nearest", "linear", "metalfx", "sharp", "integer", NULL};
 static const char *const k_retina[] = {"auto", "1x", "2x", NULL};
+static const char *const k_water[] = {"original", "deep_ocean", "clear_blue", "river_teal", NULL};
+static const char *const k_language[] = {"auto",    "english", "english_uk", "french", "german",
+                                         "italian", "dutch",   "swedish",    NULL};
+static const char *const k_language_label[] = {"Automatic", "English",    "English (UK)", "Français", "Deutsch",
+                                               "Italiano",  "Nederlands", "Svenska",      NULL};
+static const char *const k_language_folder[] = {NULL,     "ENGLISH", "English-UK", "FRENCH",
+                                                "GERMAN", "ITALIAN", "DUTCH",      "SWEDISH"};
+/* 0 = Automatic leaves the seeded value; the rest are GZServiceD+0xB450's own language numbers. */
+static const int k_language_number[] = {0, 1, 2, 3, 4, 5, 7, 9};
 
 static int lookup(const char *const *tab, const char *s) {
     if (!s) return -1;
@@ -54,6 +64,73 @@ int sc3k_config_parse_scale_mode(const char *s) {
     if (!strcasecmp(s, "sharp-bilinear") || !strcasecmp(s, "cas")) return SC3K_SCALE_SHARP;
     if (!strcasecmp(s, "int") || !strcasecmp(s, "pixel")) return SC3K_SCALE_INTEGER;
     return -1;
+}
+
+const char *sc3k_config_water_colour_name(sc3k_water_colour_t w) {
+    return name_of(k_water, (int)w);
+}
+
+int sc3k_config_parse_water_colour(const char *s) {
+    return lookup(k_water, s);
+}
+
+const char *sc3k_config_language_name(sc3k_language_t lang) {
+    return name_of(k_language, (int)lang);
+}
+
+const char *sc3k_config_language_label(sc3k_language_t lang) {
+    return name_of(k_language_label, (int)lang);
+}
+
+const char *sc3k_config_language_folder(sc3k_language_t lang) {
+    if ((int)lang < 0 || (size_t)lang >= sizeof k_language_folder / sizeof *k_language_folder) return NULL;
+    return k_language_folder[(int)lang];
+}
+
+int sc3k_config_language_number(sc3k_language_t lang) {
+    if ((int)lang < 0 || (size_t)lang >= sizeof k_language_number / sizeof *k_language_number) return -1;
+    return k_language_number[(int)lang];
+}
+
+int sc3k_config_parse_language(const char *s) {
+    return lookup(k_language, s);
+}
+
+static int find_entry_ci(const char *dir, const char *want, int want_dir, char *out, size_t n) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int found = 0;
+    struct dirent *e;
+    while (!found && (e = readdir(d)) != NULL) {
+        if (strcasecmp(e->d_name, want) != 0) continue;
+        char path[PATH_MAX];
+        struct stat st;
+        int k = snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (k <= 0 || (size_t)k >= sizeof path || stat(path, &st) != 0) continue;
+        if (want_dir ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)) {
+            if (out && n) snprintf(out, n, "%s", e->d_name);
+            found = 1;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+int sc3k_config_language_available(sc3k_language_t lang, const char *game_dir) {
+    if (lang == SC3K_LANGUAGE_AUTO) return 1;
+    const char *folder = sc3k_config_language_folder(lang);
+    if (!folder || !game_dir || !*game_dir) return 0;
+    char text[PATH_MAX], matched[512], path[PATH_MAX];
+    int k = snprintf(text, sizeof text, "%s/Apps/Res/Text", game_dir);
+    if (k <= 0 || (size_t)k >= sizeof text) return 0;
+    if (!find_entry_ci(text, folder, 1, matched, sizeof matched)) return 0;
+    k = snprintf(path, sizeof path, "%s/%s", text, matched);
+    if (k <= 0 || (size_t)k >= sizeof path) return 0;
+    return find_entry_ci(path, "SC3StringsApp.IXF", 0, NULL, 0);
+}
+
+sc3k_language_t sc3k_config_effective_language(sc3k_language_t lang, const char *game_dir) {
+    return sc3k_config_language_available(lang, game_dir) ? lang : SC3K_LANGUAGE_AUTO;
 }
 
 static const char *retina_name(sc3k_retina_scale_t r) {
@@ -262,6 +339,8 @@ void sc3k_config_defaults(sc3k_config_t *cfg) {
     cfg->rewards_show_locked = 1;
     cfg->rewards_show_secret = 0;
     cfg->landmark_effects = 0;
+    cfg->water_colour = SC3K_WATER_ORIGINAL;
+    cfg->language = SC3K_LANGUAGE_AUTO;
     cfg->cloud_sync = 0;
     cfg->cloud_dir[0] = 0;
     cfg->first_run_hint_shown = 0;
@@ -482,6 +561,12 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
         } else if (!strcasecmp(key, "landmark_effects")) {
             i = parse_bool(v);
             if (i >= 0) cfg->landmark_effects = i;
+        } else if (!strcasecmp(key, "water_colour")) {
+            i = sc3k_config_parse_water_colour(v);
+            if (i >= 0) cfg->water_colour = (sc3k_water_colour_t)i;
+        } else if (!strcasecmp(key, "language")) {
+            i = sc3k_config_parse_language(v);
+            if (i >= 0) cfg->language = (sc3k_language_t)i;
         } else if (!strcasecmp(key, "cloud_sync")) {
             i = parse_bool(v);
             if (i >= 0) cfg->cloud_sync = i;
@@ -521,6 +606,9 @@ static void set_key(sc3k_config_t *cfg, int sec, const char *key, const char *v)
         if (!strcasecmp(key, "check")) {
             i = parse_bool(v);
             if (i >= 0) cfg->update_check = i;
+        } else if (!strcasecmp(key, "asked")) {
+            i = parse_bool(v);
+            if (i >= 0) cfg->update_asked = i;
         } else if (!strcasecmp(key, "last_check")) {
             char *end;
             errno = 0;
@@ -694,14 +782,17 @@ int sc3k_config_save(const sc3k_config_t *cfg, const char *user_dir) {
     if (fprintf(f,
                 "\n[game]\nspeed_keys = %d\nautosave_minutes = %d\nautosave_slots = %d\n"
                 "modern_trains = %d\nmodern_train_year = %d\nrewards_show_locked = %d\nrewards_show_secret = %d\n"
-                "landmark_effects = %d\ncloud_sync = %d\ncloud_dir = %s\n",
+                "landmark_effects = %d\ncloud_sync = %d\ncloud_dir = %s\n"
+                "water_colour = %s\nlanguage = %s\n",
                 cfg->speed_keys ? 1 : 0, cfg->autosave_minutes, cfg->autosave_slots, cfg->modern_trains ? 1 : 0,
                 cfg->modern_train_year, cfg->rewards_show_locked ? 1 : 0, cfg->rewards_show_secret ? 1 : 0,
-                cfg->landmark_effects ? 1 : 0, cfg->cloud_sync ? 1 : 0, cfg->cloud_dir) < 0)
+                cfg->landmark_effects ? 1 : 0, cfg->cloud_sync ? 1 : 0, cfg->cloud_dir,
+                sc3k_config_water_colour_name(cfg->water_colour), sc3k_config_language_name(cfg->language)) < 0)
         bad = 1;
     if (fprintf(f, "\n[ui]\nfirst_run_hint_shown = %d\n", cfg->first_run_hint_shown ? 1 : 0) < 0) bad = 1;
-    if (fprintf(f, "\n[updates]\ncheck = %d\nlast_check = %lld\nskipped_version = %s\n", cfg->update_check ? 1 : 0,
-                (long long)cfg->update_last_check, cfg->update_skipped) < 0)
+    if (fprintf(f, "\n[updates]\ncheck = %d\nasked = %d\nlast_check = %lld\nskipped_version = %s\n",
+                cfg->update_check ? 1 : 0, cfg->update_asked ? 1 : 0, (long long)cfg->update_last_check,
+                cfg->update_skipped) < 0)
         bad = 1;
     if (fprintf(f, "\n[photo]\nenabled = %d\ndir = %s\n", cfg->photo_enabled ? 1 : 0, cfg->photo_dir) < 0) bad = 1;
     if (fflush(f) != 0) bad = 1;
@@ -774,6 +865,8 @@ void sc3k_config_apply_env(sc3k_config_t *cfg) {
         {"SC3K_REWARDS_LOCKED", SEC_GAME, "rewards_show_locked"},
         {"SC3K_REWARDS_SECRET", SEC_GAME, "rewards_show_secret"},
         {"SC3K_LANDMARK_EFFECTS", SEC_GAME, "landmark_effects"},
+        {"SC3K_WATER_COLOUR", SEC_GAME, "water_colour"},
+        {"SC3K_LANGUAGE", SEC_GAME, "language"},
         {"SC3K_UPDATE_CHECK", SEC_UPDATES, "check"},
         {"SC3K_CLOUD_SYNC", SEC_GAME, "cloud_sync"},
         {"SC3K_CLOUD_DIR", SEC_GAME, "cloud_dir"},

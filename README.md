@@ -49,7 +49,7 @@ The installer app carries its own cmake, ninja, innoextract, SDL3 and Python whe
 ### Before you play
 
 - **⌘ Return** — Fullscreen
-- **⌘ ,** — Settings: resolution, scaling, text, camera, autosave, speed keys and simulation options
+- **⌘ ,** — Settings: resolution, scaling, text, camera, water colour, game language, autosave, speed keys and simulation options
 - **⌘ T** — Take a photo of the game, saved in your Pictures folder
 - **Te Tāone 3000 → About Te Tāone 3000** — the version you are running, credits and licence
 - **P** — Pause or resume
@@ -100,10 +100,10 @@ Pull the latest version of this repository and run the same command again. If th
 
 ### Checking for updates
 
-The game does not look for updates unless you ask it to. Out of the box it makes no network request for this at all.
+The game does not look for updates unless you say so. The first time it starts it asks once whether it may check automatically; until you agree, it makes no network request for this at all.
 
 - **Te Tāone 3000 → Check for Updates…** asks GitHub once, right now, which release is newest, and tells you whether you are up to date.
-- **Settings → Game → Check for updates automatically** (off by default) does the same check by itself, at most once a day, a few seconds after the game starts. It stays quiet when you are offline or the check fails.
+- **Settings → Game → Check for updates automatically** (off unless you agreed to the question) does the same check by itself, at most once a day, a few seconds after the game starts. It stays quiet when you are offline or the check fails.
 
 What is sent: one plain web request to `api.github.com` for this project's public list of releases. It carries no identifier and nothing about you, your Mac or your cities; like any web request it shows GitHub your IP address.
 
@@ -131,9 +131,13 @@ The game plays as it always did, with a few extra keys.
 | Game speed       | `1` Turtle, `2` Llama, `3` Cheetah, `4` African Swallow               |
 | Settings         | `Cmd`+`,`                                                             |
 | Take a photo     | `Cmd`+`T`                                                             |
+| Force tunnel     | `Cmd`+`Shift`+`U` or **Build → Force Tunnel**                          |
+| Force bridge     | `Cmd`+`Shift`+`B` or **Build → Force Bridge**                          |
 
 
 While you're typing in a text box, the camera keys and `P` and `1` to `4` leave you alone, so naming a city works as normal.
+
+The **Build** menu has **Force Tunnel** and **Force Bridge**. With one ticked, a road or rail drag builds a tunnel or bridge where the game normally wouldn't. They cancel each other out, and choosing the ticked one again turns it off. This is a tool mode rather than a setting: it is never saved and starts off each time you open the game.
 
 Autosave is on by default. Every 10 minutes the game saves a copy of your city next to the original as `<city> (auto 1).sc3`, with older copies moving down to `(auto 2)` and `(auto 3)`. Your own city file is never overwritten. To go back to an autosave, open it with Load City like any other city. You can change how often it saves, or turn it off, on the Game tab in Settings.
 
@@ -209,6 +213,8 @@ Keep simulating while scrolling keeps the city running while you move the camera
 
 Keep simulation running under Budget and Preferences stops the city pausing while those windows are open. The Query window still pauses it.
 
+Water colour changes how the water looks: Original, Deep ocean, Clear blue or River teal. It changes straight away and doesn't affect your cities.
+
 "Modern trains from" replaces the steam trains with electric and newer freight trains once your city reaches that year (1960 by default). Untick it to keep steam.
 
 "Show locked rewards and what they need" adds the rewards you can't build yet to the Rewards & Opportunities window, in grey, with what each one is waiting for. Secret rewards stay hidden unless you set `rewards_show_secret = 1` in the settings file.
@@ -229,9 +235,11 @@ Sprite loader budget and Sprite loader sleep (µs) decide how quickly buildings 
 
 P pauses; 1–4 set speed (Turtle, Llama, Cheetah, African Swallow) turns the pause and speed keys on or off. Untick it to hand those keys back to the game.
 
+Game language lets you play the game in another language. Automatic is the default and means English. The list only shows the languages whose text files are present, and the change takes effect next time the game starts.
+
 Autosave can run every 5, 10, 15, 30 or 60 minutes, or be Off. Ten minutes is the default. It uses the game's own Save, and it waits while a dialog is open, while you hold a mouse button or type, and for 20 seconds after a city loads. The game pauses for about a second while it writes. Autosave files kept sets how many copies to keep (3 by default), and the oldest one is replaced when a new one is written. Last autosave tells you what the most recent autosave did. Sync cities with iCloud Drive turns on the city sync described above, and City sync shows how it is going.
 
-Check for updates automatically is off by default. Turn it on to have the game ask GitHub once a day whether a newer release exists; see [Checking for updates](#checking-for-updates) for what is sent.
+Check for updates automatically is off unless you agree when the game asks on its first start. Turn it on to have the game ask GitHub once a day whether a newer release exists; see [Checking for updates](#checking-for-updates) for what is sent.
 
 ### Audio
 

@@ -31,7 +31,7 @@ for f in "$W32"/*.c; do
     "$CC" -c -O1 -g -fwrapv -fno-strict-aliasing -w "${DEFS[@]}" -I"$R32" -I"$W32" "$f" -o "$o"
     OBJS+=("$o")
 done
-for f in sc3k_mods sc3k_trains sc3k_rewards sc3k_landmarks sc3k_glyphs sc3k_input sc3k_autosave sc3k_win32_ext sc3k_config selftest_mods; do
+for f in sc3k_mods sc3k_trains sc3k_rewards sc3k_landmarks sc3k_water sc3k_forcespan sc3k_glyphs sc3k_input sc3k_autosave sc3k_win32_ext sc3k_config selftest_mods; do
     "$CC" -c -std=c11 -O1 -g -Wall -Wextra -Werror "${DEFS[@]}" \
         -I"$ROOT/src/runtime" -I"$ROOT/src/metal" -isystem "$W32" -isystem "$R32" $SDL_CFLAGS \
         "$ROOT/src/runtime/$f.c" -o "$OUT/obj/$f.o"

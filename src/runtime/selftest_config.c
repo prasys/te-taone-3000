@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "sc3k_config.h"
@@ -74,6 +75,8 @@ static void clear_env(void) {
         "SC3K_REWARDS_LOCKED",
         "SC3K_REWARDS_SECRET",
         "SC3K_LANDMARK_EFFECTS",
+        "SC3K_WATER_COLOUR",
+        "SC3K_LANGUAGE",
     };
     for (size_t i = 0; i < sizeof vars / sizeof *vars; i++)
         unsetenv(vars[i]);
@@ -115,6 +118,8 @@ static void check_defaults(void) {
     CHECK(c.sim_siren_fix == 0 && c.sim_lv_wrap_fix == 1, "default siren fix off pending live verification; LV fix on");
     CHECK(c.sim_no_churn == 0, "default sim_no_churn 0");
     CHECK(c.sim_sandbox == 0 && c.sim_gentle == 0 && c.sim_gentle_share == 25, "default abandonment options");
+    CHECK(c.water_colour == SC3K_WATER_ORIGINAL, "default water colour original");
+    CHECK(c.language == SC3K_LANGUAGE_AUTO, "default language auto");
     CHECK(sc3k_config_detect_preset(&c) == SC3K_PRESET_BALANCED, "defaults are the balanced preset");
 }
 
@@ -296,6 +301,195 @@ static void check_env(void) {
     sc3k_config_apply_env(&c);
     CHECK(c.fps_cap == 45, "out-of-range SC3K_FPS_CAP ignored");
     CHECK(c.potato == 0, "SC3K_POTATO=0 clears flag only");
+    clear_env();
+}
+
+static void check_water_and_language(void) {
+    CHECK(!strcmp(sc3k_config_water_colour_name(SC3K_WATER_ORIGINAL), "original"), "water name original");
+    CHECK(!strcmp(sc3k_config_water_colour_name(SC3K_WATER_DEEP_OCEAN), "deep_ocean"), "water name deep_ocean");
+    CHECK(!strcmp(sc3k_config_water_colour_name(SC3K_WATER_CLEAR_BLUE), "clear_blue"), "water name clear_blue");
+    CHECK(!strcmp(sc3k_config_water_colour_name(SC3K_WATER_RIVER_TEAL), "river_teal"), "water name river_teal");
+    CHECK(sc3k_config_water_colour_name((sc3k_water_colour_t)4) == NULL, "out-of-range water name NULL");
+    CHECK(sc3k_config_water_colour_name((sc3k_water_colour_t)-1) == NULL, "negative water name NULL");
+    CHECK(sc3k_config_parse_water_colour("original") == SC3K_WATER_ORIGINAL, "parse water original");
+    CHECK(sc3k_config_parse_water_colour("DEEP_OCEAN") == SC3K_WATER_DEEP_OCEAN, "parse water case-insensitive");
+    CHECK(sc3k_config_parse_water_colour("clear_blue") == SC3K_WATER_CLEAR_BLUE, "parse water clear_blue");
+    CHECK(sc3k_config_parse_water_colour("River_Teal") == SC3K_WATER_RIVER_TEAL, "parse water river_teal");
+    CHECK(sc3k_config_parse_water_colour("deep blue") == -1, "parse water rejects unknown");
+    CHECK(sc3k_config_parse_water_colour("") == -1, "parse water rejects empty");
+    CHECK(sc3k_config_parse_water_colour(NULL) == -1, "parse water rejects NULL");
+
+    static const struct {
+        sc3k_language_t lang;
+        const char *name, *label, *folder;
+        int number;
+    } langs[] = {
+        {SC3K_LANGUAGE_AUTO, "auto", "Automatic", NULL, 0},
+        {SC3K_LANGUAGE_ENGLISH, "english", "English", "ENGLISH", 1},
+        {SC3K_LANGUAGE_ENGLISH_UK, "english_uk", "English (UK)", "English-UK", 2},
+        {SC3K_LANGUAGE_FRENCH, "french", "Français", "FRENCH", 3},
+        {SC3K_LANGUAGE_GERMAN, "german", "Deutsch", "GERMAN", 4},
+        {SC3K_LANGUAGE_ITALIAN, "italian", "Italiano", "ITALIAN", 5},
+        {SC3K_LANGUAGE_DUTCH, "dutch", "Nederlands", "DUTCH", 7},
+        {SC3K_LANGUAGE_SWEDISH, "swedish", "Svenska", "SWEDISH", 9},
+    };
+    for (size_t i = 0; i < sizeof langs / sizeof *langs; i++) {
+        char msg[128];
+        const char *name = sc3k_config_language_name(langs[i].lang);
+        snprintf(msg, sizeof msg, "language name %s", langs[i].name);
+        CHECK(name && !strcmp(name, langs[i].name), msg);
+        snprintf(msg, sizeof msg, "language label %s", langs[i].name);
+        const char *label = sc3k_config_language_label(langs[i].lang);
+        CHECK(label && !strcmp(label, langs[i].label), msg);
+        snprintf(msg, sizeof msg, "language folder %s", langs[i].name);
+        const char *folder = sc3k_config_language_folder(langs[i].lang);
+        CHECK(langs[i].folder ? (folder && !strcmp(folder, langs[i].folder)) : folder == NULL, msg);
+        snprintf(msg, sizeof msg, "language number %s", langs[i].name);
+        CHECK(sc3k_config_language_number(langs[i].lang) == langs[i].number, msg);
+        snprintf(msg, sizeof msg, "language parse %s", langs[i].name);
+        CHECK(sc3k_config_parse_language(langs[i].name) == (int)langs[i].lang, msg);
+    }
+    CHECK(sc3k_config_language_name(SC3K_LANGUAGE_DUTCH) &&
+              !strcmp(sc3k_config_language_name(SC3K_LANGUAGE_DUTCH), "dutch"),
+          "language name dutch");
+    CHECK(sc3k_config_parse_language("GERMAN") == SC3K_LANGUAGE_GERMAN, "language parse case-insensitive");
+    CHECK(sc3k_config_parse_language("english-uk") == -1, "language parse expects english_uk");
+    CHECK(sc3k_config_parse_language("klingon") == -1, "language parse rejects unknown");
+    CHECK(sc3k_config_parse_language(NULL) == -1, "language parse rejects NULL");
+    CHECK(sc3k_config_language_name((sc3k_language_t)8) == NULL, "out-of-range language name NULL");
+    CHECK(sc3k_config_language_label((sc3k_language_t)8) == NULL, "out-of-range language label NULL");
+    CHECK(sc3k_config_language_folder((sc3k_language_t)8) == NULL, "out-of-range language folder NULL");
+    CHECK(sc3k_config_language_number((sc3k_language_t)8) == -1, "out-of-range language number -1");
+    CHECK(sc3k_config_language_number((sc3k_language_t)-1) == -1, "negative language number -1");
+
+    CHECK(sc3k_config_language_available(SC3K_LANGUAGE_AUTO, NULL), "automatic language is always available");
+    CHECK(!sc3k_config_language_available(SC3K_LANGUAGE_ENGLISH, NULL), "no game dir: no explicit language");
+    CHECK(!sc3k_config_language_available(SC3K_LANGUAGE_ENGLISH, ""), "empty game dir: no explicit language");
+
+    char root[] = "/tmp/sc3k_lang_XXXXXX";
+    char *dir = mkdtemp(root);
+    CHECK(dir != NULL, "mkdtemp language tree");
+    if (dir) {
+        char p[512];
+        snprintf(p, sizeof p, "%s/Apps", dir);
+        CHECK(mkdir(p, 0755) == 0, "mkdir Apps");
+        snprintf(p, sizeof p, "%s/Apps/Res", dir);
+        CHECK(mkdir(p, 0755) == 0, "mkdir Res");
+        snprintf(p, sizeof p, "%s/Apps/Res/Text", dir);
+        CHECK(mkdir(p, 0755) == 0, "mkdir Text");
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/english", dir);
+        CHECK(mkdir(p, 0755) == 0, "mkdir lowercase english folder");
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/english/SC3StringsApp.ixf", dir);
+        FILE *f = fopen(p, "w");
+        CHECK(f != NULL, "write lowercase english string file");
+        if (f) fclose(f);
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/English-UK", dir);
+        CHECK(mkdir(p, 0755) == 0, "mkdir English-UK folder");
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/English-UK/SC3StringsApp.IXF", dir);
+        f = fopen(p, "w");
+        CHECK(f != NULL, "write English-UK string file");
+        if (f) fclose(f);
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/GERMAN", dir);
+        CHECK(mkdir(p, 0755) == 0, "mkdir German folder without strings");
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/DUTCH", dir);
+        f = fopen(p, "w");
+        CHECK(f != NULL, "write Dutch as a file, not a folder");
+        if (f) fclose(f);
+
+        CHECK(sc3k_config_language_available(SC3K_LANGUAGE_ENGLISH, dir), "english found case-insensitively");
+        CHECK(sc3k_config_language_available(SC3K_LANGUAGE_ENGLISH_UK, dir), "english_uk found");
+        CHECK(!sc3k_config_language_available(SC3K_LANGUAGE_GERMAN, dir), "german without strings unavailable");
+        CHECK(!sc3k_config_language_available(SC3K_LANGUAGE_DUTCH, dir), "dutch file is not a folder");
+        CHECK(!sc3k_config_language_available(SC3K_LANGUAGE_FRENCH, dir), "missing french folder unavailable");
+        CHECK(!sc3k_config_language_available(SC3K_LANGUAGE_SWEDISH, dir), "missing swedish folder unavailable");
+        CHECK(sc3k_config_effective_language(SC3K_LANGUAGE_ENGLISH, dir) == SC3K_LANGUAGE_ENGLISH,
+              "effective keeps installed english");
+        CHECK(sc3k_config_effective_language(SC3K_LANGUAGE_ENGLISH_UK, dir) == SC3K_LANGUAGE_ENGLISH_UK,
+              "effective keeps installed english_uk");
+        CHECK(sc3k_config_effective_language(SC3K_LANGUAGE_FRENCH, dir) == SC3K_LANGUAGE_AUTO,
+              "missing french falls back to automatic");
+        CHECK(sc3k_config_effective_language(SC3K_LANGUAGE_AUTO, dir) == SC3K_LANGUAGE_AUTO,
+              "automatic stays automatic");
+        CHECK(sc3k_config_effective_language((sc3k_language_t)99, dir) == SC3K_LANGUAGE_AUTO,
+              "invalid language falls back to automatic");
+
+        unlink(p);
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/English-UK/SC3StringsApp.IXF", dir);
+        unlink(p);
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/english/SC3StringsApp.ixf", dir);
+        unlink(p);
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/english", dir);
+        rmdir(p);
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/English-UK", dir);
+        rmdir(p);
+        snprintf(p, sizeof p, "%s/Apps/Res/Text/GERMAN", dir);
+        rmdir(p);
+        snprintf(p, sizeof p, "%s/Apps/Res/Text", dir);
+        rmdir(p);
+        snprintf(p, sizeof p, "%s/Apps/Res", dir);
+        rmdir(p);
+        snprintf(p, sizeof p, "%s/Apps", dir);
+        rmdir(p);
+        rmdir(dir);
+    }
+}
+
+/* [game]: water colour and game language through env, ini round-trip and invalid values. */
+static void check_game_new_options(void) {
+    clear_env();
+    sc3k_config_t c;
+    sc3k_config_defaults(&c);
+    setenv("SC3K_WATER_COLOUR", "river_teal", 1);
+    setenv("SC3K_LANGUAGE", "swedish", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.water_colour == SC3K_WATER_RIVER_TEAL, "SC3K_WATER_COLOUR applied");
+    CHECK(c.language == SC3K_LANGUAGE_SWEDISH, "SC3K_LANGUAGE applied");
+
+    clear_env();
+    sc3k_config_defaults(&c);
+    setenv("SC3K_WATER_COLOUR", "muddy", 1);
+    setenv("SC3K_LANGUAGE", "klingon", 1);
+    sc3k_config_apply_env(&c);
+    CHECK(c.water_colour == SC3K_WATER_ORIGINAL && c.language == SC3K_LANGUAGE_AUTO,
+          "invalid new [game] environment values keep defaults");
+    clear_env();
+
+    char dir[] = "/tmp/sc3k_gameopts_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL, "mkdtemp game options");
+    c.water_colour = SC3K_WATER_CLEAR_BLUE;
+    c.language = SC3K_LANGUAGE_FRENCH;
+    CHECK(sc3k_config_save(&c, dir) == 0, "save new game options");
+    sc3k_config_t loaded;
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load new game options");
+    CHECK(loaded.water_colour == SC3K_WATER_CLEAR_BLUE && loaded.language == SC3K_LANGUAGE_FRENCH,
+          "round-trip water colour and language");
+
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, SC3K_CONFIG_FILE);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL, "write new game options ini");
+    if (f) {
+        fprintf(f, "[game]\nwater_colour = neon\nlanguage = klingon\n");
+        fclose(f);
+    }
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load invalid new game options");
+    CHECK(loaded.water_colour == SC3K_WATER_ORIGINAL && loaded.language == SC3K_LANGUAGE_AUTO,
+          "invalid new game options ini values ignored");
+
+    f = fopen(path, "w");
+    CHECK(f != NULL, "write scripted new game options ini");
+    if (f) {
+        fprintf(f, "[game]\nwater_colour = deep_ocean\nlanguage = english_uk\n");
+        fclose(f);
+    }
+    sc3k_config_defaults(&loaded);
+    CHECK(sc3k_config_load(&loaded, dir) == 0, "load scripted new game options");
+    CHECK(loaded.water_colour == SC3K_WATER_DEEP_OCEAN && loaded.language == SC3K_LANGUAGE_ENGLISH_UK,
+          "scripted new game options applied");
+    unlink(path);
+    rmdir(dir);
     clear_env();
 }
 
@@ -766,7 +960,7 @@ static void check_updates(void) {
     clear_env();
     sc3k_config_t c;
     sc3k_config_defaults(&c);
-    CHECK(c.update_check == 0 && c.update_last_check == 0 && c.update_skipped[0] == 0,
+    CHECK(c.update_check == 0 && c.update_asked == 0 && c.update_last_check == 0 && c.update_skipped[0] == 0,
           "update check is opt-in: off, never run, nothing skipped");
     setenv("SC3K_UPDATE_CHECK", "1", 1);
     sc3k_config_apply_env(&c);
@@ -782,13 +976,14 @@ static void check_updates(void) {
     char dir[] = "/tmp/sc3k_updates_XXXXXX";
     CHECK(mkdtemp(dir) != NULL, "mkdtemp updates");
     c.update_check = 1;
+    c.update_asked = 1;
     c.update_last_check = 1796115860123LL;
     snprintf(c.update_skipped, sizeof c.update_skipped, "0.4.1");
     CHECK(sc3k_config_save(&c, dir) == 0, "save update settings");
     sc3k_config_t loaded;
     sc3k_config_defaults(&loaded);
     CHECK(sc3k_config_load(&loaded, dir) == 0, "load update settings");
-    CHECK(loaded.update_check == 1 && loaded.update_last_check == 1796115860123LL &&
+    CHECK(loaded.update_check == 1 && loaded.update_asked == 1 && loaded.update_last_check == 1796115860123LL &&
               !strcmp(loaded.update_skipped, "0.4.1"),
           "round-trip update check, 64-bit last check time and skipped version");
 
@@ -805,12 +1000,13 @@ static void check_updates(void) {
         FILE *f = fopen(path, "w");
         CHECK(f != NULL, "write invalid update settings");
         if (!f) continue;
-        fprintf(f, "[updates]\ncheck = perhaps\nlast_check = -5\nskipped_version = %s\n", bad_skips[i]);
+        fprintf(f, "[updates]\ncheck = perhaps\nasked = perhaps\nlast_check = -5\nskipped_version = %s\n",
+                bad_skips[i]);
         fclose(f);
         sc3k_config_defaults(&loaded);
         loaded.update_last_check = 42;
-        CHECK(sc3k_config_load(&loaded, dir) == 0 && loaded.update_check == 0 && loaded.update_last_check == 42 &&
-                  loaded.update_skipped[0] == 0,
+        CHECK(sc3k_config_load(&loaded, dir) == 0 && loaded.update_check == 0 && loaded.update_asked == 0 &&
+                  loaded.update_last_check == 42 && loaded.update_skipped[0] == 0,
               bad_skips[i]);
     }
     FILE *f = fopen(path, "w");
@@ -912,6 +1108,8 @@ int main(void) {
     clear_env();
     check_game_settings();
     check_game_content();
+    check_water_and_language();
+    check_game_new_options();
     check_defaults();
     check_presets();
     check_names();

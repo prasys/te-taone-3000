@@ -102,6 +102,43 @@ void sc3k_landmarks_retype(void);
 int sc3k_landmarks_restamp(int site);
 void sc3k_landmarks_reset(void); /* selftest: forget the latched switch and everything declared */
 
+/* Water colours (sc3k_water.c): 0 original, 1 deep ocean, 2 clear blue, 3 river teal. Setter safe from any thread. */
+void sc3k_water_set(int look);
+/* Game thread only. poll applies a changed look to a running game; call it from the message pump. */
+void sc3k_water_poll(void);
+void sc3k_water_after_load(uint32_t holder_va, uint32_t id);
+/* RGB565 rows 0..255 of palette `id` (6..8) for `look` (1..3); 0 when either is out of range. */
+int sc3k_water_ramp(int look, unsigned id, uint16_t out[256]);
+
+/* Forced spans (sc3k_forcespan.c): a sticky tool mode, never saved. Safe from any thread. */
+enum { SC3K_SPAN_OFF, SC3K_SPAN_TUNNEL, SC3K_SPAN_BRIDGE };
+void sc3k_forcespan_set(int mode);
+int sc3k_forcespan_get(void);
+/* Game thread, from a network-manager hook: queue `reason` (UTF-8, copied) for the player once the drag is over. */
+void sc3k_forcespan_refuse(uint32_t manager_va, const char *reason);
+
+/* Forced bridges over land (sc3k_forcebridge.c): lifted-shard hooks, game thread only. begin() runs at the builder's
+ * call site with its six arguments at g_esp; its value is used as a literal in the hooked code. */
+enum { SC3K_FB_STOCK, SC3K_FB_FORCED, SC3K_FB_REFUSED };
+int sc3k_forcebridge_begin(void);
+void sc3k_forcebridge_enter(uint32_t manager_va, uint32_t frame_va);
+void sc3k_forcebridge_end(void);
+int sc3k_forcebridge_armed(void);
+int sc3k_forcebridge_water(uint32_t cell_va); /* -1: not forced, ask the terrain */
+int sc3k_forcebridge_deck(uint32_t x, uint32_t z, uint32_t out_va);
+void sc3k_forcebridge_lowered(uint32_t x, uint32_t z, uint32_t out_va);
+void sc3k_forcebridge_occupant(uint32_t cell_va, uint32_t obj_slot_va);
+/* Shared forced-span layer and force tunnel: hook and game-thread prototypes. */
+/* Call from the game thread's message pump: shows a queued refusal. 1 when it showed one. */
+int sc3k_forcespan_poll(void);
+/* Yes / No in the Engineer's Report. body_format holds exactly one %s (the money), other % doubled. 1 on Yes. */
+int sc3k_forcespan_ask(uint32_t manager_va, const char *body_format, uint32_t cost);
+uint32_t sc3k_forcespan_body(uint32_t string_va);
+int sc3k_forcetunnel_wants(void);
+int sc3k_forcetunnel_armed(void);
+int sc3k_forcetunnel_drag(uint32_t manager_va, uint32_t sp, uint32_t *ret);
+int sc3k_forcetunnel_build(uint32_t manager_va, uint32_t frame_va, uint32_t sp);
+
 /* GPU HiDPI .fbf glyph capture (GZServiceD+0x6E54) */
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);
 

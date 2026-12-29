@@ -36,6 +36,24 @@ typedef enum {
     SC3K_RETINA_2X = 2,
 } sc3k_retina_scale_t;
 
+typedef enum {
+    SC3K_WATER_ORIGINAL = 0,
+    SC3K_WATER_DEEP_OCEAN = 1,
+    SC3K_WATER_CLEAR_BLUE = 2,
+    SC3K_WATER_RIVER_TEAL = 3,
+} sc3k_water_colour_t;
+
+typedef enum {
+    SC3K_LANGUAGE_AUTO = 0,
+    SC3K_LANGUAGE_ENGLISH = 1,
+    SC3K_LANGUAGE_ENGLISH_UK = 2,
+    SC3K_LANGUAGE_FRENCH = 3,
+    SC3K_LANGUAGE_GERMAN = 4,
+    SC3K_LANGUAGE_ITALIAN = 5,
+    SC3K_LANGUAGE_DUTCH = 6,
+    SC3K_LANGUAGE_SWEDISH = 7,
+} sc3k_language_t;
+
 typedef struct {
     sc3k_scale_mode_t scale_mode;
     sc3k_retina_scale_t retina_scale;
@@ -85,11 +103,14 @@ typedef struct {
     int rewards_show_locked;
     int rewards_show_secret;
     int landmark_effects;
+    sc3k_water_colour_t water_colour;
+    sc3k_language_t language; /* takes effect at the next game start */
     int cloud_sync;           /* mirror cities with a cloud folder; opt-in */
     char cloud_dir[512];      /* "" = the iCloud Drive default */
     int first_run_hint_shown; /* one-time quick-keys sheet in the native UI */
     /* Opt-in daily check of the GitHub releases feed: when it last ran (Unix seconds) and the release skipped. */
     int update_check;
+    int update_asked; /* the one-time "check automatically?" question was shown, or the player chose in Settings */
     int64_t update_last_check;
     char update_skipped[24];
     /* Photo mode: Cmd+T saves the game's picture as a PNG; an empty dir means the Pictures folder. */
@@ -120,6 +141,15 @@ const char *sc3k_config_preset_name(sc3k_preset_t p);
 int sc3k_config_parse_preset(const char *s);
 const char *sc3k_config_scale_mode_name(sc3k_scale_mode_t m);
 int sc3k_config_parse_scale_mode(const char *s);
+const char *sc3k_config_water_colour_name(sc3k_water_colour_t w);
+int sc3k_config_parse_water_colour(const char *s);
+const char *sc3k_config_language_name(sc3k_language_t lang);
+const char *sc3k_config_language_label(sc3k_language_t lang);
+const char *sc3k_config_language_folder(sc3k_language_t lang);
+int sc3k_config_language_number(sc3k_language_t lang);
+int sc3k_config_parse_language(const char *s);
+int sc3k_config_language_available(sc3k_language_t lang, const char *game_dir);
+sc3k_language_t sc3k_config_effective_language(sc3k_language_t lang, const char *game_dir);
 int sc3k_config_should_dump_frame(const sc3k_config_t *cfg, uint64_t frame_idx);
 
 #ifdef __cplusplus

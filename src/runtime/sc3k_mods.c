@@ -75,6 +75,7 @@ void sc3k_mods_apply_config(const sc3k_config_t *c) {
     sc3k_trains_set(c->modern_trains, c->modern_train_year);
     sc3k_rewards_set(c->rewards_show_locked, c->rewards_show_secret);
     sc3k_landmarks_set(c->landmark_effects);
+    sc3k_water_set((int)c->water_colour);
     sc3k_glyphs_on_primary_present();
 }
 

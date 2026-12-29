@@ -15,7 +15,7 @@ APP_NAME="Te Tāone 3000"
 BUNDLE_ID="nz.tetaone.sc3k"
 EXE_NAME="TeTaone3000"
 # The one release number: CMakeLists.txt reads this line for the app and its dev bundle.
-APP_VERSION="0.4.0"
+APP_VERSION="0.5.0"
 USER_DATA="$HOME/Library/Application Support/Te Taone 3000"
 
 INSTALLER=""

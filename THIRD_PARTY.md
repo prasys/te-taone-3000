@@ -44,7 +44,7 @@ files ship in `Contents/Resources/licenses/`.
 
 ## Clean-Room & Architectural References (Not Vendored)
 
-- **`nanofives/sc3kre`** (MIT License, read-only upstream at `work/refs/sc3kre/`): upstream for adapted native hooks and host code (`src/runtime/sc3k_autosave.c`: autosave and the `P` / `1`-`4` keys, from `re/harness/src/sc3autosave.c` and `sc3resize.c`; `sc3k_trains.c`: modern trains, from `sc3simrun_modtrain.c`; `sc3k_rewards.c`: locked rewards, from `sc3resize_rewlock.c` and `sc3resize_lmlock.c`; `sc3k_landmarks.c` and `sc3k_landmarks_tab.h`: landmark effects, from `sc3resize_lmbuff.c`, `sc3resize_lmbuff_tab.h`, `sc3mods.c` and `re/tools/lmbuff_pack.py`); no third-party LGPL headers, Windows DLL injection, patch caves, or Win32 thread/hook code.
+- **`nanofives/sc3kre`** (MIT License, read-only upstream at `work/refs/sc3kre/`): upstream for adapted native hooks and host code (`src/runtime/sc3k_autosave.c`: autosave and the `P` / `1`-`4` keys, from `re/harness/src/sc3autosave.c` and `sc3resize.c`; `sc3k_trains.c`: modern trains, from `sc3simrun_modtrain.c`; `sc3k_rewards.c`: locked rewards, from `sc3resize_rewlock.c` and `sc3resize_lmlock.c`; `sc3k_forcebridge.c`: forced bridges over land, from `sc3netmod_forcebridge.c`; `sc3k_forcespan.c` and `sc3k_forcetunnel.c`: forced tunnels and their dialogs, from `sc3netmod_forcespan.c` and `sc3netmod_forcetunnel.c`; `sc3k_water.c`: water colours, from `sc3resize_watersel.c` and `sc3resize_natworld.c`; `sc3k_landmarks.c` and `sc3k_landmarks_tab.h`: landmark effects, from `sc3resize_lmbuff.c`, `sc3resize_lmbuff_tab.h`, `sc3mods.c` and `re/tools/lmbuff_pack.py`); no third-party LGPL headers, Windows DLL injection, patch caves, or Win32 thread/hook code.
 
 ```text
 MIT License

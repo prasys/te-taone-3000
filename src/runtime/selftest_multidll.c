@@ -45,6 +45,22 @@ void sc3k_config_start_size(const sc3k_config_t *cfg, int *out_w, int *out_h) {
     (void)cfg;
     *out_w = 1024, *out_h = 768;
 }
+sc3k_language_t sc3k_config_effective_language(sc3k_language_t lang, const char *game_dir) {
+    (void)lang, (void)game_dir;
+    return SC3K_LANGUAGE_AUTO;
+}
+const char *sc3k_config_language_name(sc3k_language_t lang) {
+    (void)lang;
+    return "auto";
+}
+const char *sc3k_config_language_folder(sc3k_language_t lang) {
+    (void)lang;
+    return "";
+}
+int sc3k_config_language_number(sc3k_language_t lang) {
+    (void)lang;
+    return 0;
+}
 const char *sc3k_game_dir(void) {
     return g_game;
 }

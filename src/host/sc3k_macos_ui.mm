@@ -11,6 +11,7 @@
 #include "sc3k_content.h"
 #include "sc3k_photo.h"
 #include "sc3k_cloud.h"
+#include "sc3k_mods.h"
 #include "sc3k_runtime.h"
 
 namespace {
@@ -21,6 +22,8 @@ constexpr NSInteger kAddContentTag = 0x5C3003;
 constexpr NSInteger kAboutTag = 0x5C3004;
 constexpr NSInteger kTakePhotoTag = 0x5C3010;
 constexpr NSInteger kUpdateTag = 0x5C3005;
+constexpr NSInteger kForceTunnelTag = 0x5C3011;
+constexpr NSInteger kForceBridgeTag = 0x5C3012;
 constexpr CGFloat kAboutWidth = 380;
 constexpr NSInteger kScaleTagBase = 0x5C3100;
 constexpr NSInteger kPresetTagBase = 0x5C3200;
@@ -58,6 +61,10 @@ constexpr Choice kAutosaveChoices[] = {{"Off", 0},
 constexpr Choice kAutosaveSlotChoices[] = {{"1", 1}, {"2", 2}, {"3", 3}, {"4", 4}, {"5", 5}, {"9", 9}};
 constexpr Choice kMapChoices[] = {{"256 (stock)", 256}, {"512", 512}, {"640", 640},
                                   {"768", 768},         {"896", 896}, {"1024", 1024}};
+constexpr Choice kWaterChoices[] = {{"Original", SC3K_WATER_ORIGINAL},
+                                    {"Deep ocean", SC3K_WATER_DEEP_OCEAN},
+                                    {"Clear blue", SC3K_WATER_CLEAR_BLUE},
+                                    {"River teal", SC3K_WATER_RIVER_TEAL}};
 constexpr Choice kResolutionChoices[] = {
     {"800 × 600", 0},    {"1024 × 768", 1},   {"1280 × 720", 2},  {"1280 × 800", 3},  {"1280 × 1024", 4},
     {"1366 × 768", 5},   {"1440 × 900", 6},   {"1600 × 900", 7},  {"1680 × 1050", 8}, {"1920 × 1080", 9},
@@ -149,7 +156,7 @@ static NSImage *bundle_app_icon(NSString *__strong *source);
 
 @implementation SC3KUI {
     NSPanel *_panel, *_about;
-    NSPopUpButton *_preset, *_scale, *_retina, *_fps, *_mapSize, *_resolution;
+    NSPopUpButton *_preset, *_scale, *_retina, *_fps, *_mapSize, *_resolution, *_waterColour;
     NSTextField *_customWidth, *_customHeight, *_resolutionNote;
     NSSlider *_sharpness, *_volume, *_scrollSpeed, *_dragDivisor, *_deadzone, *_overscroll, *_clock, *_sprBudget,
         *_sprSleep, *_hwySpeed, *_gentleShare;
@@ -158,7 +165,7 @@ static NSImage *bundle_app_icon(NSString *__strong *source);
     NSButton *_fullscreen, *_gpuGlyphs, *_vectorGlyphs, *_gpuThread, *_perfHud, *_audio, *_modernCamera, *_edgeSlide,
         *_arrowsKeep, *_bigCity, *_runWhileScrolling, *_sirenFix, *_lvWrapFix, *_noChurn, *_tickerSmooth, *_noPause,
         *_simSandbox, *_simGentle;
-    NSPopUpButton *_autosaveMinutes, *_autosaveSlots;
+    NSPopUpButton *_autosaveMinutes, *_autosaveSlots, *_language;
     NSButton *_speedKeys, *_updateCheck, *_cloudSync;
     NSButton *_modernTrains, *_showLockedRewards, *_landmarkEffects;
     NSTextField *_modernTrainYear;
@@ -276,6 +283,7 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
     _fps = [self popup:kFpsChoices count:std::size(kFpsChoices) action:@selector(changed:)];
     _fps.toolTip = @"Display refresh can increase camera speed: SC3U moves 32 pixels per frame.";
     _mapSize = [self popup:kMapChoices count:std::size(kMapChoices) action:@selector(changed:)];
+    _waterColour = [self popup:kWaterChoices count:std::size(kWaterChoices) action:@selector(changed:)];
     _resolution = [self popup:kResolutionChoices
                         count:std::size(kResolutionChoices)
                        action:@selector(resolutionChosen:)];
@@ -334,6 +342,14 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
     _updateCheck = [self check:"Check for updates automatically"];
     _autosaveMinutes = [self popup:kAutosaveChoices count:std::size(kAutosaveChoices) action:@selector(changed:)];
     _autosaveSlots = [self popup:kAutosaveSlotChoices count:std::size(kAutosaveSlotChoices) action:@selector(changed:)];
+    _language = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    for (int l = SC3K_LANGUAGE_AUTO; l <= SC3K_LANGUAGE_SWEDISH; l++) {
+        if (!sc3k_config_language_available((sc3k_language_t)l, sc3k_game_dir())) continue;
+        [_language addItemWithTitle:ns(sc3k_config_language_label((sc3k_language_t)l))];
+        _language.lastItem.tag = l;
+    }
+    _language.target = self;
+    _language.action = @selector(changed:);
     _autosaveStatus = note("No autosave yet.");
     _photoMode = [self check:"Photo mode: ⌘T saves a picture of the game"];
     _photoFolder = note("");
@@ -370,6 +386,7 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
         @[ NSGridCell.emptyContentView, _bigCity ],
         @[ label("Map size:"), _mapSize ],
         @[ NSGridCell.emptyContentView, note("Map size applies to newly created cities.") ],
+        @[ label("Water colour:"), _waterColour ],
         @[ NSGridCell.emptyContentView, _runWhileScrolling ],
         @[ label("Sim clock:"), [self row:_clock label:_clockLbl] ],
         @[ NSGridCell.emptyContentView, _sirenFix ],
@@ -394,6 +411,8 @@ static NSSize tabs_fitting_size(NSTabView *tabs) {
     NSView *game = [self grid:@[
         @[ NSGridCell.emptyContentView, _speedKeys ],
         @[ NSGridCell.emptyContentView, note("The keys are left alone while you type in a text field.") ],
+        @[ label("Game language:"), _language ],
+        @[ NSGridCell.emptyContentView, note("The game language takes effect next time the game starts.") ],
         @[ label("Autosave:"), _autosaveMinutes ],
         @[ label("Autosave files kept:"), _autosaveSlots ],
         @[
@@ -571,6 +590,8 @@ static int is_on(NSButton *b) {
     select_tag(_resolution, tag);
     [self showResolution];
     select_tag(_mapSize, sc3k_config_snap_map_size(c->big_city_size));
+    select_tag(_waterColour, c->water_colour);
+    select_tag(_language, sc3k_config_effective_language(c->language, sc3k_game_dir()));
     _sharpness.doubleValue = c->sharpness;
     _volume.doubleValue = c->audio_volume;
     _scrollSpeed.doubleValue = c->camera_scroll_speed;
@@ -642,6 +663,8 @@ static int is_on(NSButton *b) {
     c->fps_cap = (int)_fps.selectedTag;
     c->ticker_smooth = is_on(_tickerSmooth);
     c->big_city_size = sc3k_config_snap_map_size((int)_mapSize.selectedTag);
+    c->water_colour = (sc3k_water_colour_t)_waterColour.selectedTag;
+    c->language = (sc3k_language_t)_language.selectedTag;
     c->sharpness = (float)_sharpness.doubleValue;
     c->audio_volume = (float)_volume.doubleValue;
     c->camera_scroll_speed = (float)_scrollSpeed.doubleValue;
@@ -677,6 +700,7 @@ static int is_on(NSButton *b) {
     c->landmark_effects = is_on(_landmarkEffects);
     c->speed_keys = is_on(_speedKeys);
     c->photo_enabled = is_on(_photoMode);
+    if (is_on(_updateCheck) != c->update_check) c->update_asked = 1;
     c->update_check = is_on(_updateCheck);
     c->cloud_sync = is_on(_cloudSync);
     c->autosave_minutes = (int)_autosaveMinutes.selectedTag;
@@ -733,6 +757,13 @@ static int is_on(NSButton *b) {
     [self commit];
 }
 
+- (void)forceSpanChosen:(NSMenuItem *)sender {
+    NSEvent *ev = NSApp.currentEvent;
+    if (ev && ev.type == NSEventTypeKeyDown && ev.isARepeat) return;
+    int want = sender.tag == kForceTunnelTag ? SC3K_SPAN_TUNNEL : SC3K_SPAN_BRIDGE;
+    sc3k_forcespan_set(sc3k_forcespan_get() == want ? SC3K_SPAN_OFF : want);
+}
+
 - (void)restoreDefaults:(id)sender {
     (void)sender;
     sc3k_config_t *c = sc3k_config_global();
@@ -742,6 +773,7 @@ static int is_on(NSButton *b) {
     c->permissive = keep.permissive;
     memcpy(c->dump_frames, keep.dump_frames, sizeof c->dump_frames);
     memcpy(c->dump_dir, keep.dump_dir, sizeof c->dump_dir);
+    c->update_asked = keep.update_asked;
     c->update_last_check = keep.update_last_check;
     memcpy(c->update_skipped, keep.update_skipped, sizeof c->update_skipped);
     memcpy(c->cloud_dir, keep.cloud_dir, sizeof c->cloud_dir);
@@ -830,6 +862,10 @@ static int is_on(NSButton *b) {
     BOOL on = NO;
     if (t == kFullscreenTag)
         on = sc3k_host_is_fullscreen() != 0;
+    else if (t == kForceTunnelTag)
+        on = sc3k_forcespan_get() == SC3K_SPAN_TUNNEL;
+    else if (t == kForceBridgeTag)
+        on = sc3k_forcespan_get() == SC3K_SPAN_BRIDGE;
     else if (t >= kScaleTagBase && t < kScaleTagBase + 16)
         on = t - kScaleTagBase == c->scale_mode;
     else if (t >= kPresetTagBase && t < kPresetTagBase + 16)
@@ -965,6 +1001,22 @@ static NSMenu *top_menu(NSMenu *bar, NSString *title, NSInteger index) {
         [file addItem:[NSMenuItem separatorItem]];
         [file addItem:[self item:@"Take Photo" action:@selector(takePhoto:) key:@"t" tag:kTakePhotoTag]];
         [file addItem:[self item:@"Show Photos in Finder" action:@selector(showPhotos:) key:@"" tag:0]];
+    }
+
+    NSMenu *build = top_menu(bar, @"Build", [bar indexOfItemWithTitle:@"File"] + 1);
+    if (![build itemWithTag:kForceTunnelTag]) {
+        NSMenuItem *tunnel = [self item:@"Force Tunnel"
+                                 action:@selector(forceSpanChosen:)
+                                    key:@"u"
+                                    tag:kForceTunnelTag];
+        tunnel.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+        [build addItem:tunnel];
+        NSMenuItem *bridge = [self item:@"Force Bridge"
+                                 action:@selector(forceSpanChosen:)
+                                    key:@"b"
+                                    tag:kForceBridgeTag];
+        bridge.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+        [build addItem:bridge];
     }
 
     NSInteger window_at = [bar indexOfItemWithTitle:@"Window"];
