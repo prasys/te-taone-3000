@@ -102,6 +102,19 @@ void sc3k_landmarks_retype(void);
 int sc3k_landmarks_restamp(int site);
 void sc3k_landmarks_reset(void); /* selftest: forget the latched switch and everything declared */
 
+/* Water colours (sc3k_water.c): 0 original, 1 deep ocean, 2 clear blue, 3 river teal. Setter safe from any thread. */
+void sc3k_water_set(int look);
+
+/* Keep the armed tool's cursor and preview after a zoom (sc3k_zoomkeep.c). Setter safe from any thread. */
+void sc3k_zoomkeep_set(int enabled);
+
+/* Forced spans (sc3k_forcespan.c): a sticky tool mode, never saved. Safe from any thread. */
+enum { SC3K_SPAN_OFF, SC3K_SPAN_TUNNEL, SC3K_SPAN_BRIDGE };
+void sc3k_forcespan_set(int mode);
+int sc3k_forcespan_get(void);
+/* Game thread, from a network-manager hook: queue `reason` (UTF-8, copied) for the player once the drag is over. */
+void sc3k_forcespan_refuse(uint32_t manager_va, const char *reason);
+
 /* GPU HiDPI .fbf glyph capture (GZServiceD+0x6E54) */
 void sc3k_glyphs_record_draw(uint32_t font_va, uint32_t raster_va, int32_t x, int32_t y, uint32_t ch);
 
